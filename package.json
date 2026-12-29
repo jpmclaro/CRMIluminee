@@ -16,7 +16,9 @@
   "dependencies": {
     "@fastify/cookie": "^11.1.6",
     "@fastify/static": "^11.0.0",
+    "baileys": "^7.3.1",
     "fastify": "^5.12.10",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4"
   }
 }

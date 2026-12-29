@@ -20,6 +20,7 @@ services:
       ADMIN_DATABASE_URL: postgres://postgres:${ADMIN_DB_PASSWORD}@db:5432/crm
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?defina no .env}
       DATABASE_URL: postgres://crm_app:${APP_DB_PASSWORD}@db:5432/crm
+      WHATSAPP_DIR: /whatsapp
       HTTPS: ${HTTPS:-0}
       LLM_LOCAL_URL: ${LLM_LOCAL_URL:-}
       LLM_LOCAL_MODEL: ${LLM_LOCAL_MODEL:-}
@@ -27,7 +28,9 @@ services:
       LLM_NUVEM_MODEL: ${LLM_NUVEM_MODEL:-}
       LLM_NUVEM_KEY: ${LLM_NUVEM_KEY:-}
     extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: [whatsapp:/whatsapp]
     # Só o próprio PC acessa; o celular entra pelo túnel HTTPS.
     ports: ["127.0.0.1:3210:3210"]
 volumes:
   dados:
+  whatsapp:

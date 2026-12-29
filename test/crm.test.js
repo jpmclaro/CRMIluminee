@@ -129,3 +129,13 @@ test('a API exige login e valida os dados', async () => {
   assert.equal((await app.inject({ url: '/api/conversas', cookies })).statusCode, 401);
   await app.close();
 });
+
+test('resposta dada pelo celular tira da fila, mas não cria lead', async () => {
+  assert.deepEqual(await receive('Amiga', 'whatsapp', { fromMe: true }), { ignored: true });
+  const { conversationId } = await receive('Celular');
+  await receive('Celular', 'whatsapp', { id: 'm2', fromMe: true, text: 'respondi' });
+  const { conversation, messages } = await inbox.open(a.tenantId, conversationId);
+  assert.equal(conversation.waiting, false);
+  assert.equal(conversation.status, 'em_conversa');
+  assert.equal(messages.at(-1).author, 'usuaria');
+});

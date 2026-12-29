@@ -11,7 +11,7 @@ const body = (properties, required = Object.keys(properties)) => ({ type: 'objec
 const str = (maxLength, minLength = 0) => ({ type: 'string', maxLength, minLength });
 const status = { type: 'string', enum: ['novo', 'em_conversa', 'orcamento', 'fechado', 'perdido'] };
 
-export async function createServer({ db, inbox, agent, secure = false, logger = false }) {
+export async function createServer({ db, inbox, agent, whatsapp, secure = false, logger = false }) {
   const app = Fastify({ logger, bodyLimit: 200_000 });
   await app.register(cookie);
   await app.register(fstatic, { root: fileURLToPath(new URL('../public', import.meta.url)) });
@@ -64,6 +64,26 @@ export async function createServer({ db, inbox, agent, secure = false, logger = 
       (req) => inbox.reply(req.user.tenantId, req.params.id, req.body.text));
     api.post('/conversas/:id/situacao', { schema: { params, body: body({ status }) } },
       (req) => inbox.setStatus(req.user.tenantId, req.params.id, req.body.status));
+    api.get('/canais', (req) => db.tenant(req.user.tenantId, async (c) => {
+      const { rows } = await c.query("select id, kind, name from channels where kind = 'whatsapp_qr'");
+      return rows.map((r) => ({ ...r, ...whatsapp.status(r.id) }));
+    }));
+    api.post('/canais/whatsapp', async (req) => {
+      const t = req.user.tenantId;
+      const id = await db.tenant(t, async (c) => {
+        await c.query('select pg_advisory_xact_lock(hashtextextended($1, 1))', [t]);
+        const { rows: [r] } = await c.query("select id from channels where kind = 'whatsapp_qr'");
+        return r?.id ?? (await c.query("insert into channels (tenant_id, kind, name) values ($1, 'whatsapp_qr', 'WhatsApp') returning id", [t])).rows[0].id;
+      });
+      await whatsapp.start(t, id);
+      return { id, ...whatsapp.status(id) };
+    });
+    api.post('/canais/:id/desconectar', { schema: { params } }, async (req) => {
+      const { rowCount } = await db.tenant(req.user.tenantId, (c) => c.query("select 1 from channels where id = $1 and kind = 'whatsapp_qr'", [req.params.id]));
+      if (!rowCount) throw new Refused('Canal não encontrado');
+      await whatsapp.disconnect(req.params.id);
+      return { ok: true };
+    });
     api.post('/agente', {
       schema: { body: body({
         text: str(2000, 1),

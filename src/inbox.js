@@ -34,6 +34,8 @@ export function createInbox(db, adapters) {
       await c.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`${channelId}:${m.conversationId}`]);
       let { rows: [conv] } = await c.query(
         'select id from conversations where channel_id = $1 and external_id = $2', [channelId, m.conversationId]);
+      // Resposta dada pelo celular: só entra se o cliente já tiver escrito.
+      if (!conv && m.fromMe) return { ignored: true };
       if (!conv) {
         const { rows: [lead] } = await c.query(
           'insert into leads (tenant_id, name, origin, origin_ref) values ($1, $2, $3, $4) returning id',
@@ -45,11 +47,14 @@ export function createInbox(db, adapters) {
       const at = m.at ?? new Date();
       const { rowCount } = await c.query(
         `insert into messages (tenant_id, conversation_id, direction, author, body, external_id, status, created_at)
-         values ($1, $2, 'entrada', 'cliente', $3, $4, 'recebida', $5) on conflict do nothing`,
-        [tenantId, conv.id, m.text, m.id, at]);
+         values ($1, $2, $6, $7, $3, $4, $8, $5) on conflict do nothing`,
+        [tenantId, conv.id, m.text, m.id, at, ...(m.fromMe ? ['saida', 'usuaria', 'enviada'] : ['entrada', 'cliente', 'recebida'])]);
       if (rowCount) await c.query(
-        `update conversations set last_direction = case when last_message_at is null or $2 >= last_message_at then 'entrada' else last_direction end,
-           last_inbound_at = greatest(last_inbound_at, $2), last_message_at = greatest(last_message_at, $2) where id = $1`, [conv.id, at]);
+        `update conversations set last_direction = case when last_message_at is null or $2 >= last_message_at then $3 else last_direction end,
+           last_inbound_at = case when $3 = 'entrada' then greatest(last_inbound_at, $2) else last_inbound_at end,
+           last_message_at = greatest(last_message_at, $2) where id = $1`, [conv.id, at, m.fromMe ? 'saida' : 'entrada']);
+      if (rowCount && m.fromMe) await c.query(
+        "update leads set status = 'em_conversa' where status = 'novo' and id = (select lead_id from conversations where id = $1)", [conv.id]);
       return { conversationId: conv.id, duplicate: !rowCount };
     }),
 

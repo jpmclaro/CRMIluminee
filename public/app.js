@@ -47,7 +47,7 @@ function frame(title, main, extra, back) {
   root.replaceChildren(
     h('header', {}, back && h('button', { 'aria-label': 'Voltar', onclick: () => go('inbox') }, '←'), h('h1', {}, title),
       !back && h('button', { onclick: attempt(async () => { await api('/sair', {}); chat = []; loginView(); }) }, 'Sair')),
-    main, ...(extra ? [extra] : []), h('nav', {}, tab('inbox', 'Conversas'), tab('agent', 'Assistente')));
+    main, ...(extra ? [extra] : []), h('nav', {}, tab('inbox', 'Conversas'), tab('agent', 'Assistente'), tab('channels', 'Canais')));
 }
 function go(v, id = null) { view = v; current = id; drawn = ''; draw().catch((e) => toast(e.message)); }
 
@@ -84,6 +84,19 @@ async function draw() {
         }) }, text, h('button', { className: 'pri' }, 'Enviar'))
       : h('div', { className: 'composer mut' }, c.window.reason), true);
     main.scrollTop = main.scrollHeight;
+  } else if (view === 'channels') {
+    const [ch] = await api('/canais');
+    const key = JSON.stringify(ch ?? null);
+    if (view !== 'channels' || key === drawn) return;
+    drawn = key;
+    const state = ch?.state ?? 'desconectado';
+    const text = { conectado: 'Conectado.', aguardando_qr: 'No celular, abra WhatsApp > Aparelhos conectados > Conectar aparelho e aponte para o código.',
+      conectando: 'Preparando o código…', reconectando: 'Reconectando…', desconectado: 'Desconectado.' }[state];
+    frame('Canais', h('main', {}, h('h2', {}, 'WhatsApp'), h('p', {}, text),
+      ch?.qr && h('img', { src: ch.qr, alt: 'QR code do WhatsApp', width: 320, height: 320 }),
+      state === 'desconectado'
+        ? h('button', { className: 'pri', onclick: attempt(async () => { await api('/canais/whatsapp', {}); await draw(); }) }, 'Conectar WhatsApp')
+        : h('p', {}, h('button', { onclick: attempt(async () => { if (state === 'conectado' && !confirm('Desconectar o WhatsApp do CRM?')) return; await api(`/canais/${ch.id}/desconectar`, {}); await draw(); }) }, state === 'conectado' ? 'Desconectar' : 'Cancelar'))));
   } else if (view === 'agent') agentView();
 }
 
@@ -120,5 +133,5 @@ function agentView() {
   main.scrollTop = main.scrollHeight;
 }
 
-setInterval(() => { if (!document.hidden && (view === 'inbox' || view === 'open')) draw().catch(() => {}); }, 5000);
+setInterval(() => { if (!document.hidden && ['inbox', 'open', 'channels'].includes(view)) draw().catch(() => {}); }, 5000);
 api('/eu').then(() => go('inbox')).catch(() => loginView());
