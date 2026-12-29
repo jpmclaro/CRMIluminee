@@ -13,7 +13,7 @@ Dados de exemplo: `docker compose run --rm -e DEMO_SENHA=escolha-uma-senha app n
 
 Para usar a LLM local, ligue o servidor do LM Studio, preencha `LLM_LOCAL_MODEL` no `.env` e repita o passo 2.
 
-O WhatsApp se conecta na aba Canais. Toda pessoa que escrever para esse número vira lead, inclusive contatos pessoais.
+O WhatsApp se conecta na aba Canais. Quem já tinha conversa ou está salvo na agenda do celular entra em "Não são leads", sem o texto das mensagens. Isso é lido logo após o QR code: em uma conexão feita antes dessa função, desconecte e conecte de novo. O campo "É lead" na conversa muda isso a qualquer hora.
 
 ## Atualizar
 

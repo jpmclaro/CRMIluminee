@@ -13,7 +13,7 @@ export function replyWindow({ kind, last_inbound_at, already_replied }, now = ne
 
 const SELECT = `
   select c.id, c.kind, c.external_id, c.channel_id, c.last_inbound_at, c.last_message_at, c.last_direction,
-    l.id as lead_id, l.name, l.status, l.origin, l.origin_ref, ch.kind as channel_kind, ch.external_id as channel_external_id,
+    l.id as lead_id, l.is_lead, l.name, l.status, l.origin, l.origin_ref, ch.kind as channel_kind, ch.external_id as channel_external_id,
     exists (select 1 from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id
       and m.direction = 'saida' and m.status <> 'falhou') as already_replied,
     (select body from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id order by seq desc limit 1) as preview
@@ -33,20 +33,25 @@ export function createInbox(db, adapters) {
     receive: (tenantId, channelId, m) => db.tenant(tenantId, async (c) => {
       await c.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`${channelId}:${m.conversationId}`]);
       let { rows: [conv] } = await c.query(
-        'select id from conversations where channel_id = $1 and external_id = $2', [channelId, m.conversationId]);
+        `select c.id, l.is_lead from conversations c join leads l on l.tenant_id = c.tenant_id and l.id = c.lead_id
+         where c.channel_id = $1 and c.external_id = $2`, [channelId, m.conversationId]);
       // Resposta dada pelo celular: só entra se o cliente já tiver escrito.
       if (!conv && m.fromMe) return { ignored: true };
       if (!conv) {
         const { rows: [lead] } = await c.query(
-          `insert into leads (tenant_id, name, origin, origin_ref, contact) values ($1, $2, $3, $4, $5)
-           on conflict (tenant_id, contact) do update set contact = excluded.contact returning id`,
-          [tenantId, m.name || 'Sem nome', m.kind, m.originRef ?? null, m.contact ?? null]);
+          // Quem já conversava antes da conexão começa fora dos leads; ela pode mudar isso.
+          `insert into leads (tenant_id, name, origin, origin_ref, contact, is_lead) values ($1, $2, $3, $4, $5,
+             not exists (select 1 from known_contacts where channel_id = $6 and jid = any($7)))
+           on conflict (tenant_id, contact) do update set contact = excluded.contact returning id, is_lead`,
+          [tenantId, m.name || 'Sem nome', m.kind, m.originRef ?? null, m.contact ?? null, channelId, m.aliases ?? [m.conversationId]]);
         ({ rows: [conv] } = await c.query(
           `insert into conversations (tenant_id, lead_id, channel_id, kind, external_id)
            values ($1, $2, $3, $4, $5) returning id`, [tenantId, lead.id, channelId, m.kind, m.conversationId]));
+        conv.is_lead = lead.is_lead;
       }
       const at = m.at ?? new Date();
-      const { rowCount } = await c.query(
+      // De quem não é lead, o CRM guarda só quando escreveu, nunca o texto.
+      const { rowCount } = !conv.is_lead ? { rowCount: 1 } : await c.query(
         `insert into messages (tenant_id, conversation_id, direction, author, body, external_id, status, created_at)
          values ($1, $2, $6, $7, $3, $4, $8, $5) on conflict do nothing`,
         [tenantId, conv.id, m.text, m.id, at, ...(m.fromMe ? ['saida', 'usuaria', 'enviada'] : ['entrada', 'cliente', 'recebida'])]);
@@ -54,16 +59,17 @@ export function createInbox(db, adapters) {
         `update conversations set last_direction = case when last_message_at is null or $2 >= last_message_at then $3 else last_direction end,
            last_inbound_at = case when $3 = 'entrada' then greatest(last_inbound_at, $2) else last_inbound_at end,
            last_message_at = greatest(last_message_at, $2) where id = $1`, [conv.id, at, m.fromMe ? 'saida' : 'entrada']);
-      if (rowCount && m.fromMe) await c.query(
+      if (rowCount && m.fromMe && conv.is_lead) await c.query(
         "update leads set status = 'em_conversa' where status = 'novo' and id = (select lead_id from conversations where id = $1)", [conv.id]);
       return { conversationId: conv.id, duplicate: !rowCount };
     }),
 
-    list: (tenantId, { status, waiting, search } = {}) => db.tenant(tenantId, async (c) => {
+    list: (tenantId, { status, waiting, search, lead = true } = {}) => db.tenant(tenantId, async (c) => {
       const { rows } = await c.query(
         `${SELECT} where ($1::text is null or l.status = $1) and (not $2::boolean or (c.last_direction = 'entrada' and l.status <> 'perdido'))
          and ($3::text is null or strpos(lower(l.name), lower($3)) > 0)
-         order by c.last_message_at desc nulls last limit 200`, [status ?? null, !!waiting, search || null]);
+         and ($4::boolean is null or l.is_lead = $4)
+         order by c.last_message_at desc nulls last limit 200`, [status ?? null, !!waiting, search || null, lead]);
       return rows.map(view);
     }),
 
@@ -73,6 +79,18 @@ export function createInbox(db, adapters) {
         `select id, direction, author, body, status, error, created_at from
          (select * from messages where conversation_id = $1 order by seq desc limit 200) m order by seq`, [id]);
       return { conversation, messages: rows };
+    }),
+
+    setLead: (tenantId, id, lead) => db.tenant(tenantId, async (c) => {
+      const conv = await one(c, id);
+      await c.query('update leads set is_lead = $2 where id = $1', [conv.lead_id, lead]);
+      return one(c, id);
+    }),
+
+    // Lista vinda do WhatsApp logo depois do QR code.
+    remember: (tenantId, channelId, jids, history = true) => db.tenant(tenantId, async (c) => {
+      await c.query('insert into known_contacts select $1, $2, unnest($3::text[]) on conflict do nothing', [tenantId, channelId, jids]);
+      if (history) await c.query('update channels set known_at = now() where id = $1', [channelId]);
     }),
 
     setStatus: (tenantId, id, status) => db.tenant(tenantId, async (c) => {
@@ -87,6 +105,7 @@ export function createInbox(db, adapters) {
         // A trava impede duas respostas simultâneas ao mesmo comentário.
         await c.query('select 1 from conversations where id = $1 for update', [id]);
         const conv = await one(c, id);
+        if (!conv.is_lead) throw new Refused('Marque o contato como lead para responder pelo CRM');
         if (!conv.window.open) throw new Refused(conv.window.reason);
         if (conv.kind !== 'whatsapp' && Buffer.byteLength(text.trim()) > 1000)
           throw new Refused('O Instagram aceita no máximo cerca de 1.000 letras por mensagem. Encurte o texto.');

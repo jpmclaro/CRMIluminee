@@ -86,15 +86,17 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, meta
     });
     api.get('/eu', async (req) => ({ name: req.user.name, tenant: req.user.tenant }));
     api.get('/conversas', {
-      schema: { querystring: { type: 'object', properties: { status, waiting: { type: 'boolean' }, search: str(100) } } },
+      schema: { querystring: { type: 'object', properties: { status, waiting: { type: 'boolean' }, lead: { type: 'boolean' }, search: str(100) } } },
     }, (req) => inbox.list(req.user.tenantId, req.query));
     api.get('/conversas/:id', { schema: { params } }, (req) => inbox.open(req.user.tenantId, req.params.id));
     api.post('/conversas/:id/responder', { schema: { params, body: body({ text: str(4000, 1) }) } },
       (req) => inbox.reply(req.user.tenantId, req.params.id, req.body.text));
     api.post('/conversas/:id/situacao', { schema: { params, body: body({ status }) } },
       (req) => inbox.setStatus(req.user.tenantId, req.params.id, req.body.status));
+    api.post('/conversas/:id/lead', { schema: { params, body: body({ lead: { type: 'boolean' } }) } },
+      (req) => inbox.setLead(req.user.tenantId, req.params.id, req.body.lead));
     api.get('/canais', (req) => db.tenant(req.user.tenantId, async (c) => {
-      const { rows } = await c.query("select id, kind, name from channels where kind in ('whatsapp_qr', 'instagram')");
+      const { rows } = await c.query("select id, kind, name, known_at, (select count(*)::int from known_contacts k where k.channel_id = channels.id) as known from channels where kind in ('whatsapp_qr', 'instagram')");
       return rows.map((r) => (r.kind === 'instagram' ? { ...r, state: 'conectado' } : { ...r, ...whatsapp.status(r.id) }));
     }));
     api.post('/canais/whatsapp', async (req) => {

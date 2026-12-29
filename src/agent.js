@@ -10,6 +10,7 @@ const TOOLS = [
   tool('listar_sem_resposta', 'Lista os clientes que estão esperando resposta'),
   tool('ler_conversa', 'Mostra a situação e as últimas mensagens de um cliente', { nome }),
   tool('mudar_situacao', 'Muda a situação do lead', { nome, situacao: { type: 'string', enum: STATUS } }),
+  tool('marcar_lead', 'Marca se um contato é lead ou não. Quem não é lead sai da caixa de entrada', { nome, e_lead: { type: 'boolean' } }),
   tool('preparar_resposta', 'Prepara uma mensagem para o cliente. Ela só é enviada depois que a usuária aprovar', { nome, texto: { type: 'string' } }),
 ];
 const SYSTEM = `Você é o assistente do CRM e ajuda a dona de uma pequena empresa. Responda em português simples, em poucas frases.
@@ -41,9 +42,9 @@ export function createEngine({ name, url, model, key, timeout = 60000 }) {
 }
 
 export function createAgent(db, inbox, { local, cloud } = {}) {
-  async function find(tenantId, name) {
+  async function find(tenantId, name, lead = true) {
     if (!name) throw new Refused('Faltou o nome do cliente');
-    const found = await inbox.list(tenantId, { search: String(name) });
+    const found = await inbox.list(tenantId, { search: String(name), lead });
     if (!found.length) throw new Refused(`Nenhum cliente encontrado com o nome ${name}`);
     // Mesma pessoa no comentário e no direct: vale a conversa mais recente que ainda aceita resposta.
     if (new Set(found.map((f) => f.lead_id)).size === 1) return found.find((f) => f.window.open) ?? found[0];
@@ -65,6 +66,13 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
       await inbox.setStatus(t, c.id, args.situacao);
       state.changed = true;
       return { ok: true, nome: c.name, situacao: args.situacao };
+    }
+    if (name === 'marcar_lead') {
+      if (typeof args.e_lead !== 'boolean') throw new Refused('Diga se é lead ou não');
+      const c = await find(t, args.nome, null);
+      await inbox.setLead(t, c.id, args.e_lead);
+      state.changed = true;
+      return { ok: true, nome: c.name, e_lead: args.e_lead };
     }
     if (name === 'preparar_resposta') {
       if (typeof args.texto !== 'string' || !args.texto.trim()) throw new Refused('Faltou o texto');

@@ -1,7 +1,7 @@
 const root = document.getElementById('app');
 const STATUS = { novo: 'Novo', em_conversa: 'Em conversa', orcamento: 'Orçamento', fechado: 'Fechado', perdido: 'Perdido' };
 const KIND = { whatsapp: 'WhatsApp', direct: 'Direct', comentario: 'Comentário' };
-let view = 'inbox', current = null, waiting = true, chat = [], busy = false, drawn = '';
+let view = 'inbox', current = null, filter = 'waiting', chat = [], busy = false, drawn = '';
 
 // Tudo entra como texto, nunca como HTML: as mensagens vêm de desconhecidos.
 function h(tag, props = {}, ...kids) {
@@ -53,17 +53,18 @@ function go(v, id = null) { view = v; current = id; drawn = ''; draw().catch((e)
 
 async function draw() {
   if (view === 'inbox') {
-    const list = await api(`/conversas${waiting ? '?waiting=true' : ''}`);
+    const list = await api(`/conversas${{ waiting: '?waiting=true', all: '', outside: '?lead=false' }[filter]}`);
     const key = JSON.stringify(list);
     if (view !== 'inbox' || key === drawn) return;
     drawn = key;
-    const filter = (v, label) => h('button', { 'aria-pressed': String(waiting === v), onclick: () => { waiting = v; go('inbox'); } }, label);
-    frame('Conversas', h('main', {}, h('div', { className: 'filters' }, filter(true, 'Sem resposta'), filter(false, 'Todas')),
+    const pick = (v, label) => h('button', { 'aria-pressed': String(filter === v), onclick: () => { filter = v; go('inbox'); } }, label);
+    frame('Conversas', h('main', {}, h('div', { className: 'filters' }, pick('waiting', 'Sem resposta'), pick('all', 'Todos os leads'), pick('outside', 'Não são leads')),
+      filter === 'outside' && h('p', { className: 'mut' }, 'Contatos antigos e pessoais. Novas mensagens deles não são guardadas no CRM.'),
       ...(list.length ? list.map((c) => h('button', { className: 'item', onclick: () => go('open', c.id) },
         h('div', { className: 'row' }, h('strong', {}, c.name), h('span', { className: 'mut' }, KIND[c.kind])),
-        h('p', {}, c.preview ?? ''),
-        h('div', { className: 'row' }, h('span', { className: 'mut' }, STATUS[c.status]), h('span', { className: 'warn' }, deadline(c) || ''))))
-        : [h('p', { className: 'mut' }, waiting ? 'Ninguém está esperando resposta.' : 'Nenhuma conversa ainda.')])));
+        h('p', {}, c.is_lead ? c.preview ?? 'Mensagens anteriores no celular' : `Escreveu em ${when(c.last_inbound_at)}`),
+        h('div', { className: 'row' }, h('span', { className: 'mut' }, c.is_lead ? STATUS[c.status] : ''), h('span', { className: 'warn' }, (c.is_lead && deadline(c)) || ''))))
+        : [h('p', { className: 'mut' }, { waiting: 'Ninguém está esperando resposta.', all: 'Nenhuma conversa ainda.', outside: 'Ninguém por aqui.' }[filter])])));
   } else if (view === 'open') {
     const id = current;
     const { conversation: c, messages } = await api(`/conversas/${id}`);
@@ -75,10 +76,16 @@ async function draw() {
     const status = h('select', { 'aria-label': 'Situação', onchange: attempt(async () => { await api(`/conversas/${id}/situacao`, { status: status.value }); toast('Situação atualizada'); }) },
       ...Object.entries(STATUS).map(([value, label]) => h('option', { value, selected: value === c.status }, label)));
     const main = h('main', {}, h('div', { className: 'row' }, h('span', { className: 'mut' }, [KIND[c.kind], c.origin_ref].filter(Boolean).join(' · ')), status),
-      h('p', { className: 'warn' }, deadline(c) || ''),
+      h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: c.is_lead, onchange: attempt(async (e) => {
+        const lead = e.currentTarget.checked;
+        try { await api(`/conversas/${id}/lead`, { lead }); toast(lead ? 'Agora é lead' : 'Saiu dos leads'); } finally { drawn = ''; await draw(); }
+      }) }), 'É lead'),
+      h('p', { className: 'warn' }, (c.is_lead && deadline(c)) || ''),
       ...messages.map((m) => h('div', { className: `msg ${m.direction === 'saida' ? 'mine' : ''}` }, m.body,
         h('small', {}, `${when(m.created_at)}${m.status === 'falhou' ? ' · não enviada' : m.status === 'enviando' ? ' · enviando' : ''}`))));
-    frame(c.name, main, c.window.open
+    frame(c.name, main, !c.is_lead
+      ? h('div', { className: 'composer mut' }, 'Fora dos leads: novas mensagens aparecem só no celular. Marque “É lead” para atender por aqui.')
+      : c.window.open
       ? h('form', { className: 'composer', onsubmit: attempt(async () => {
           try { await api(`/conversas/${id}/responder`, { text: text.value }); text.value = ''; } finally { await draw(); }
         }) }, text, h('button', { className: 'pri' }, 'Enviar'))
@@ -95,6 +102,9 @@ async function draw() {
     const text = { conectado: 'Conectado.', aguardando_qr: 'No celular, abra WhatsApp > Aparelhos conectados > Conectar aparelho e aponte para o código.',
       conectando: 'Preparando o código…', reconectando: 'Reconectando…', desconectado: ch?.error ?? 'Desconectado.' }[state];
     frame('Canais', h('main', {}, h('h2', {}, 'WhatsApp'), h('p', {}, text),
+      state === 'conectado' && h('p', { className: 'mut' }, ch.known_at
+        ? `${ch.known} identificações de contatos antigos reconhecidas. Eles não entram como lead.`
+        : 'Os contatos antigos ainda não foram reconhecidos. Isso acontece logo depois de ler o QR code: se passar de alguns minutos, desconecte e conecte de novo.'),
       ch?.qr && h('img', { src: ch.qr, alt: 'QR code do WhatsApp', width: 320, height: 320 }),
       state === 'desconectado'
         ? h('button', { className: 'pri', onclick: attempt(async () => { await api('/canais/whatsapp', {}); await draw(); }) }, 'Conectar WhatsApp')

@@ -10,7 +10,7 @@ import { createServer } from './server.js';
 const env = process.env;
 if (env.ADMIN_DATABASE_URL) await migrate(env.ADMIN_DATABASE_URL, env.APP_DB_PASSWORD);
 const db = createDb(env.DATABASE_URL);
-const whatsapp = createWhatsapp({ dir: env.WHATSAPP_DIR ?? './dados-whatsapp', receive: (...a) => inbox.receive(...a) });
+const whatsapp = createWhatsapp({ dir: env.WHATSAPP_DIR ?? './dados-whatsapp', receive: (...a) => inbox.receive(...a), remember: (...a) => inbox.remember(...a) });
 const instagram = createInstagram({ db, receive: (...a) => inbox.receive(...a) });
 const inbox = createInbox(db, createAdapters({ whatsapp_qr: whatsapp, instagram }));
 const meta = { appSecret: env.INSTAGRAM_APP_SECRET, verifyToken: env.INSTAGRAM_VERIFY_TOKEN };

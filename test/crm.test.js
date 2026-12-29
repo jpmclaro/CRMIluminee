@@ -156,3 +156,21 @@ test('trocar a senha exige a atual e encerra os outros aparelhos', async () => {
   assert.equal((await enter('outra-senha-boa')).statusCode, 200);
   await app.close();
 });
+
+test('contato antigo fica fora dos leads, sem texto guardado, até ela marcar', async () => {
+  await inbox.remember(a.tenantId, chA, ['9@lid']);
+  const { conversationId: id } = await receive('Tia', 'whatsapp', { aliases: ['Tia', '9@lid'], text: 'segredo' });
+  const has = async (o) => (await inbox.list(a.tenantId, { search: 'Tia', ...o })).length;
+  assert.equal(await has({}), 0);
+  assert.equal(await has({ lead: false }), 1);
+  assert.equal((await inbox.open(a.tenantId, id)).messages.length, 0);
+  await assert.rejects(inbox.reply(a.tenantId, id, 'oi'), /Marque o contato/);
+  await inbox.setLead(a.tenantId, id, true);
+  await receive('Tia', 'whatsapp', { id: 'm2', text: 'quero um kit' });
+  assert.deepEqual((await inbox.open(a.tenantId, id)).messages.map((m) => m.body), ['quero um kit']);
+  assert.equal(await has({ waiting: true }), 1);
+  await inbox.setLead(a.tenantId, id, false);
+  await receive('Tia', 'whatsapp', { id: 'm3', text: 'segredo' });
+  assert.equal((await inbox.open(a.tenantId, id)).messages.length, 1);
+  await assert.rejects(inbox.setLead(b.tenantId, id, true), /não encontrada/);
+});

@@ -12,7 +12,9 @@ button:disabled { opacity:.5; }
 :focus-visible { outline:3px solid #c98aa3; outline-offset:1px; }
 form.login { margin:auto; width:min(360px,90%); display:grid; gap:12px; }
 .stack { display:grid; gap:10px; max-width:360px; }
-.filters { display:flex; gap:8px; margin-bottom:12px; }
+.check { display:flex; align-items:center; gap:8px; min-height:44px; }
+.check input { width:22px; min-height:22px; }
+.filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
 .filters button[aria-pressed=true] { background:var(--soft); border-color:var(--pri); }
 .item { display:block; width:100%; text-align:left; margin-bottom:10px; }
 .row { display:flex; justify-content:space-between; gap:8px; }
