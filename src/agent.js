@@ -45,7 +45,9 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
     if (!name) throw new Refused('Faltou o nome do cliente');
     const found = await inbox.list(tenantId, { search: String(name) });
     if (!found.length) throw new Refused(`Nenhum cliente encontrado com o nome ${name}`);
-    if (found.length > 1) throw new Refused(`Há mais de uma conversa: ${found.map((f) => `${f.name} (${f.kind})`).join(', ')}. Pergunte qual é.`);
+    // Mesma pessoa no comentário e no direct: vale a conversa mais recente que ainda aceita resposta.
+    if (new Set(found.map((f) => f.lead_id)).size === 1) return found.find((f) => f.window.open) ?? found[0];
+    throw new Refused(`Há mais de uma conversa: ${found.map((f) => `${f.name} (${f.kind})`).join(', ')}. Pergunte qual é.`);
     return found[0];
   }
 

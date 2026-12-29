@@ -85,18 +85,21 @@ async function draw() {
       : h('div', { className: 'composer mut' }, c.window.reason), true);
     main.scrollTop = main.scrollHeight;
   } else if (view === 'channels') {
-    const [ch] = await api('/canais');
-    const key = JSON.stringify(ch ?? null);
+    const channels = await api('/canais');
+    const ch = channels.find((c) => c.kind === 'whatsapp_qr');
+    const ig = channels.find((c) => c.kind === 'instagram');
+    const key = JSON.stringify(channels);
     if (view !== 'channels' || key === drawn) return;
     drawn = key;
     const state = ch?.state ?? 'desconectado';
     const text = { conectado: 'Conectado.', aguardando_qr: 'No celular, abra WhatsApp > Aparelhos conectados > Conectar aparelho e aponte para o código.',
-      conectando: 'Preparando o código…', reconectando: 'Reconectando…', desconectado: 'Desconectado.' }[state];
+      conectando: 'Preparando o código…', reconectando: 'Reconectando…', desconectado: ch?.error ?? 'Desconectado.' }[state];
     frame('Canais', h('main', {}, h('h2', {}, 'WhatsApp'), h('p', {}, text),
       ch?.qr && h('img', { src: ch.qr, alt: 'QR code do WhatsApp', width: 320, height: 320 }),
       state === 'desconectado'
         ? h('button', { className: 'pri', onclick: attempt(async () => { await api('/canais/whatsapp', {}); await draw(); }) }, 'Conectar WhatsApp')
-        : h('p', {}, h('button', { onclick: attempt(async () => { if (state === 'conectado' && !confirm('Desconectar o WhatsApp do CRM?')) return; await api(`/canais/${ch.id}/desconectar`, {}); await draw(); }) }, state === 'conectado' ? 'Desconectar' : 'Cancelar'))));
+        : h('p', {}, h('button', { onclick: attempt(async () => { if (state === 'conectado' && !confirm('Desconectar o WhatsApp do CRM?')) return; await api(`/canais/${ch.id}/desconectar`, {}); await draw(); }) }, state === 'conectado' ? 'Desconectar' : 'Cancelar')),
+      h('h2', {}, 'Instagram'), h('p', {}, ig ? `Conectado: @${ig.name}` : 'Ainda não conectado. A primeira conexão é feita na instalação.')));
   } else if (view === 'agent') agentView();
 }
 

@@ -13,7 +13,7 @@ export function replyWindow({ kind, last_inbound_at, already_replied }, now = ne
 
 const SELECT = `
   select c.id, c.kind, c.external_id, c.channel_id, c.last_inbound_at, c.last_message_at, c.last_direction,
-    l.id as lead_id, l.name, l.status, l.origin, l.origin_ref, ch.kind as channel_kind,
+    l.id as lead_id, l.name, l.status, l.origin, l.origin_ref, ch.kind as channel_kind, ch.external_id as channel_external_id,
     exists (select 1 from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id
       and m.direction = 'saida' and m.status <> 'falhou') as already_replied,
     (select body from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id order by seq desc limit 1) as preview
@@ -38,8 +38,9 @@ export function createInbox(db, adapters) {
       if (!conv && m.fromMe) return { ignored: true };
       if (!conv) {
         const { rows: [lead] } = await c.query(
-          'insert into leads (tenant_id, name, origin, origin_ref) values ($1, $2, $3, $4) returning id',
-          [tenantId, m.name || 'Sem nome', m.kind, m.originRef ?? null]);
+          `insert into leads (tenant_id, name, origin, origin_ref, contact) values ($1, $2, $3, $4, $5)
+           on conflict (tenant_id, contact) do update set contact = excluded.contact returning id`,
+          [tenantId, m.name || 'Sem nome', m.kind, m.originRef ?? null, m.contact ?? null]);
         ({ rows: [conv] } = await c.query(
           `insert into conversations (tenant_id, lead_id, channel_id, kind, external_id)
            values ($1, $2, $3, $4, $5) returning id`, [tenantId, lead.id, channelId, m.kind, m.conversationId]));
@@ -87,6 +88,8 @@ export function createInbox(db, adapters) {
         await c.query('select 1 from conversations where id = $1 for update', [id]);
         const conv = await one(c, id);
         if (!conv.window.open) throw new Refused(conv.window.reason);
+        if (conv.kind !== 'whatsapp' && Buffer.byteLength(text.trim()) > 1000)
+          throw new Refused('O Instagram aceita no máximo cerca de 1.000 letras por mensagem. Encurte o texto.');
         if (!adapters[conv.channel_kind]) throw new Refused('Este canal ainda não está conectado');
         const { rows: [msg] } = await c.query(
           `insert into messages (tenant_id, conversation_id, direction, author, body, status)
@@ -95,9 +98,11 @@ export function createInbox(db, adapters) {
       });
       let sent, error;
       try {
-        sent = await adapters[conv.channel_kind].send({ channel: { id: conv.channel_id }, conversation: conv, text: text.trim() });
+        sent = await adapters[conv.channel_kind].send({ tenantId, channel: { id: conv.channel_id, external_id: conv.channel_external_id }, conversation: conv, text: text.trim() });
       } catch (e) { error = e; }
       await db.tenant(tenantId, async (c) => {
+        // A cópia que o canal devolve pode chegar antes desta confirmação.
+        if (sent?.externalId) await c.query('delete from messages where conversation_id = $1 and external_id = $2 and id <> $3', [id, sent.externalId, msg.id]);
         await c.query('update messages set status = $2, external_id = $3, error = $4 where id = $1',
           [msg.id, error ? 'falhou' : 'enviada', sent?.externalId ?? null, error?.message ?? null]);
         if (error) return;

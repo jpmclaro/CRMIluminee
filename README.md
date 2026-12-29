@@ -15,6 +15,15 @@ Para usar a LLM local, ligue o servidor do LM Studio, preencha `LLM_LOCAL_MODEL`
 
 O WhatsApp se conecta na aba Canais. Toda pessoa que escrever para esse número vira lead, inclusive contatos pessoais.
 
+## Instagram
+
+Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM acessível por HTTPS.
+
+1. Preencha `CHAVE_SEGREDOS`, `INSTAGRAM_APP_SECRET` e `INSTAGRAM_VERIFY_TOKEN` no `.env` e repita o `docker compose up`.
+2. No painel, cadastre `https://SEU-ENDERECO/avisos/instagram` com o mesmo texto de verificação e os campos `comments` e `messages`.
+3. Permissões do token: `instagram_business_basic`, `instagram_business_manage_messages` e `instagram_business_manage_comments`.
+4. `docker compose run --rm app npm run conectar-instagram -- email-da-usuaria@exemplo.com`
+
 ## Testes
 
 `npm test`, com um Postgres local em que `postgres` entre sem senha, ou com `TEST_ADMIN_URL`.
@@ -29,11 +38,11 @@ O WhatsApp se conecta na aba Canais. Toda pessoa que escrever para esse número 
 
 ## Andamento da etapa 1
 
-Pronto: base, login, caixa de entrada, assistente por texto, WhatsApp por QR code.
+Pronto: base, login, caixa de entrada, assistente por texto, WhatsApp por QR code e Instagram (os dois canais só com testes simulados).
 
 Falta:
 - testar o WhatsApp com um número real;
 - testar a LLM local com pedidos típicos;
-- Instagram (comentários e direct), pela API oficial;
+- criar o aplicativo na Meta e testar o Instagram com a conta real;
 - pedidos por áudio e envio de imagens;
 - túnel HTTPS (use `HTTPS=1`) e backup diário fora do PC.

@@ -4,6 +4,7 @@ import fstatic from '@fastify/static';
 import { fileURLToPath } from 'node:url';
 import { login, logout, userFor } from './auth.js';
 import { Refused } from './inbox.js';
+import { validSignature } from './channels/instagram.js';
 
 const uuid = { type: 'string', format: 'uuid' };
 const params = { type: 'object', properties: { id: uuid } };
@@ -11,7 +12,7 @@ const body = (properties, required = Object.keys(properties)) => ({ type: 'objec
 const str = (maxLength, minLength = 0) => ({ type: 'string', maxLength, minLength });
 const status = { type: 'string', enum: ['novo', 'em_conversa', 'orcamento', 'fechado', 'perdido'] };
 
-export async function createServer({ db, inbox, agent, whatsapp, secure = false, logger = false }) {
+export async function createServer({ db, inbox, agent, whatsapp, instagram, meta = {}, secure = false, logger = false }) {
   const app = Fastify({ logger, bodyLimit: 200_000 });
   await app.register(cookie);
   await app.register(fstatic, { root: fileURLToPath(new URL('../public', import.meta.url)) });
@@ -28,6 +29,22 @@ export async function createServer({ db, inbox, agent, whatsapp, secure = false,
   });
 
   app.get('/saude', async () => { await db.pool.query('select 1'); return { ok: true }; });
+
+  app.register(async (hook) => {
+    // A assinatura é conferida sobre os bytes exatos que a Meta enviou.
+    hook.removeAllContentTypeParsers();
+    hook.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, raw, done) => done(null, raw));
+    hook.get('/avisos/instagram', async (req, reply) => {
+      const q = req.query;
+      if (!meta.verifyToken || q['hub.mode'] !== 'subscribe' || q['hub.verify_token'] !== meta.verifyToken) return reply.code(403).send();
+      return reply.type('text/plain').send(String(q['hub.challenge']));
+    });
+    hook.post('/avisos/instagram', async (req, reply) => {
+      if (!Buffer.isBuffer(req.body) || !validSignature(req.body, req.headers['x-hub-signature-256'], meta.appSecret)) return reply.code(403).send();
+      await instagram.handle(JSON.parse(req.body));
+      return reply.send('ok');
+    });
+  });
 
   // Limite por e-mail: atrás do túnel, todos chegam com o mesmo IP.
   const attempts = new Map();
@@ -65,8 +82,8 @@ export async function createServer({ db, inbox, agent, whatsapp, secure = false,
     api.post('/conversas/:id/situacao', { schema: { params, body: body({ status }) } },
       (req) => inbox.setStatus(req.user.tenantId, req.params.id, req.body.status));
     api.get('/canais', (req) => db.tenant(req.user.tenantId, async (c) => {
-      const { rows } = await c.query("select id, kind, name from channels where kind = 'whatsapp_qr'");
-      return rows.map((r) => ({ ...r, ...whatsapp.status(r.id) }));
+      const { rows } = await c.query("select id, kind, name from channels where kind in ('whatsapp_qr', 'instagram')");
+      return rows.map((r) => (r.kind === 'instagram' ? { ...r, state: 'conectado' } : { ...r, ...whatsapp.status(r.id) }));
     }));
     api.post('/canais/whatsapp', async (req) => {
       const t = req.user.tenantId;

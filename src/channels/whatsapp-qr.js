@@ -32,6 +32,7 @@ export function parseMessage(m) {
 
 export function createWhatsapp({ dir, receive, connect = baileys.makeWASocket }) {
   const live = new Map(); // channelId -> { state, qr, sock, stopped, own }
+  const errors = new Map(); // por que a última tentativa parou
   const folder = (id) => path.join(dir, id);
 
   async function deliver(tenantId, channelId, m) {
@@ -64,6 +65,9 @@ export function createWhatsapp({ dir, receive, connect = baileys.makeWASocket })
       entry.qr = null;
       if (code === DisconnectReason.loggedOut || code === DisconnectReason.connectionReplaced || !state.creds.me) {
         live.delete(channelId);
+        errors.set(channelId, code === DisconnectReason.loggedOut ? 'O WhatsApp foi desconectado pelo celular.'
+          : code === DisconnectReason.connectionReplaced ? 'O WhatsApp foi aberto em outra conexão.'
+          : 'O código venceu ou não consegui falar com o WhatsApp. Tente de novo.');
         // Outra sessão assumiu: as credenciais ainda valem, então não são apagadas.
         if (code !== DisconnectReason.connectionReplaced) await fs.rm(folder(channelId), { recursive: true, force: true });
         return;
@@ -80,6 +84,7 @@ export function createWhatsapp({ dir, receive, connect = baileys.makeWASocket })
   const api = {
     async start(tenantId, channelId) {
       if (live.has(channelId)) return;
+      errors.delete(channelId);
       const entry = { state: 'conectando', qr: null, tries: 0, own: new Set() };
       live.set(channelId, entry);
       try { await open(tenantId, channelId, entry); } catch (e) { live.delete(channelId); throw e; }
@@ -88,7 +93,7 @@ export function createWhatsapp({ dir, receive, connect = baileys.makeWASocket })
     resume: async (tenantId, channelId) => {
       if (await fs.stat(folder(channelId)).catch(() => null)) await api.start(tenantId, channelId);
     },
-    status: (channelId) => { const e = live.get(channelId); return { state: e?.state ?? 'desconectado', qr: e?.qr ?? null }; },
+    status: (channelId) => { const e = live.get(channelId); return { state: e?.state ?? 'desconectado', qr: e?.qr ?? null, ...(errors.has(channelId) && { error: errors.get(channelId) }) }; },
     async disconnect(channelId) {
       const e = live.get(channelId);
       if (e) {
