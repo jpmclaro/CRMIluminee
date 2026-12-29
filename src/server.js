@@ -14,7 +14,7 @@ const body = (properties, required = Object.keys(properties)) => ({ type: 'objec
 const str = (maxLength, minLength = 0) => ({ type: 'string', maxLength, minLength });
 const status = { type: 'string', enum: ['novo', 'em_conversa', 'orcamento', 'fechado', 'perdido'] };
 
-export async function createServer({ db, inbox, agent, whatsapp, instagram, media, meta = {}, secure = false, logger = false }) {
+export async function createServer({ db, inbox, agent, whatsapp, instagram, media, meta = {}, secureUrl, secure = false, logger = false }) {
   const app = Fastify({ logger, bodyLimit: 200_000 });
   await app.register(cookie);
   await app.register(fstatic, { root: fileURLToPath(new URL('../public', import.meta.url)) });
@@ -86,7 +86,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
       attempts.delete(key);
       return { ok: true };
     });
-    api.get('/eu', async (req) => ({ name: req.user.name, tenant: req.user.tenant }));
+    api.get('/eu', async (req) => ({ name: req.user.name, tenant: req.user.tenant, secureUrl }));
     api.get('/conversas', {
       schema: { querystring: { type: 'object', properties: { status, waiting: { type: 'boolean' }, lead: { type: 'boolean' }, search: str(100) } } },
     }, (req) => inbox.list(req.user.tenantId, req.query));

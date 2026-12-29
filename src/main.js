@@ -20,7 +20,7 @@ const inbox = createInbox(db, createAdapters({ whatsapp_qr: whatsapp, instagram 
 const meta = { appSecret: env.INSTAGRAM_APP_SECRET, verifyToken: env.INSTAGRAM_VERIFY_TOKEN };
 const engine = (name, p) => env[`${p}_URL`] && createEngine({ name, url: env[`${p}_URL`], model: env[`${p}_MODEL`], key: env[`${p}_KEY`] });
 const agent = createAgent(db, inbox, { local: engine('local', 'LLM_LOCAL'), cloud: engine('nuvem', 'LLM_NUVEM') });
-const app = await createServer({ db, inbox, agent, whatsapp, instagram, media, meta, secure: env.HTTPS === '1' });
+const app = await createServer({ db, inbox, agent, whatsapp, instagram, media, meta, secureUrl: /^https:\/\//.test(env.ENDERECO_SEGURO ?? '') ? env.ENDERECO_SEGURO : undefined, secure: env.HTTPS === '1' });
 await app.listen({ host: '0.0.0.0', port: Number(env.PORT ?? 3210) });
 console.log('CRM no ar');
 for (const { id } of (await db.pool.query('select id from tenants')).rows) {

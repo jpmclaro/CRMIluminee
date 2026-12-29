@@ -22,6 +22,7 @@ services:
       DATABASE_URL: postgres://crm_app:${APP_DB_PASSWORD}@db:5432/crm
       WHATSAPP_DIR: /whatsapp
       MIDIAS_DIR: /midias
+      ENDERECO_SEGURO: ${ENDERECO_SEGURO:-}
       HTTPS: ${HTTPS:-0}
       CHAVE_SEGREDOS: ${CHAVE_SEGREDOS:-}
       INSTAGRAM_APP_SECRET: ${INSTAGRAM_APP_SECRET:-}

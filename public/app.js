@@ -101,7 +101,7 @@ function composer(c) {
   const attach = (f) => {
     pending.querySelectorAll('[src]').forEach((el) => URL.revokeObjectURL(el.src));
     file = f;
-    picker.value = capture.value = '';
+    picker.value = '';
     if (!f) return pending.replaceChildren();
     const src = URL.createObjectURL(f);
     pending.replaceChildren(h('div', { className: 'pending' },
@@ -110,11 +110,16 @@ function composer(c) {
   };
   const input = (props) => { const el = h('input', { type: 'file', hidden: true, ...props, onchange: () => el.files[0] && attach(el.files[0]) }); return el; };
   const picker = input({ accept: 'image/jpeg,image/png,image/webp,video/*,audio/*,application/pdf', id: 'arquivo' });
-  // Sem HTTPS o navegador não libera o microfone: neste caso, abre o gravador do celular.
-  const capture = input({ accept: 'audio/*', capture: 'user' });
   const mic = h('button', { type: 'button', className: 'icon', 'aria-label': 'Gravar áudio', title: 'Gravar áudio', onclick: async () => {
     if (recorder) return recorder.stop();
-    if (!navigator.mediaDevices || !window.MediaRecorder) return capture.click();
+    if (!isSecureContext) {
+      // Sem HTTPS o navegador não libera o microfone.
+      const { secureUrl } = await api('/eu').catch(() => ({}));
+      attach(null);
+      return pending.replaceChildren(h('p', { className: 'warn' }, 'Por este endereço o celular não libera o microfone. ',
+        secureUrl ? h('a', { href: secureUrl }, 'Abra o CRM pelo endereço seguro') : 'Peça o endereço seguro (https) a quem instalou o CRM', ' para gravar.'));
+    }
+    if (!navigator.mediaDevices || !window.MediaRecorder) return toast('Este navegador não grava áudio. Tente pelo Chrome ou Safari.');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const parts = [];
@@ -122,7 +127,7 @@ function composer(c) {
       recorder.ondataavailable = (e) => parts.push(e.data);
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
-        attach(new File(parts, 'audio', { type: recorder.mimeType.split(';')[0] }));
+        attach(new File(parts, 'audio', { type: (recorder.mimeType || parts[0]?.type || 'audio/mp4').split(';')[0] }));
         recorder = null; send.disabled = false;
         mic.textContent = '🎤'; mic.setAttribute('aria-label', 'Gravar áudio');
       };
@@ -130,7 +135,10 @@ function composer(c) {
       send.disabled = true;
       mic.textContent = '⏹'; mic.setAttribute('aria-label', 'Parar gravação');
       pending.replaceChildren(h('div', { className: 'pending warn' }, 'Gravando… toque em ⏹ para terminar.'));
-    } catch { recorder = null; toast('Libere o microfone no navegador para gravar.'); }
+    } catch (e) {
+      recorder = null;
+      toast(e.name === 'NotFoundError' ? 'Não encontrei um microfone neste aparelho.' : 'O microfone está bloqueado. Libere-o nas permissões do navegador para este endereço.');
+    }
   } }, '🎤');
   return h('div', { className: 'foot' }, pending,
     c.kind === 'comentario' && h('p', { className: 'warn' }, 'O Instagram permite uma única resposta a este comentário. Escreva tudo nela: a conversa só continua se a pessoa responder.'),
@@ -149,7 +157,7 @@ function composer(c) {
         drafts.set(c.id, text.value);
       } finally { setLabel('Enviar'); if (view === 'open' && current === c.id) await draw(); }
     }) }, c.kind === 'whatsapp' && h('button', { type: 'button', className: 'icon', title: 'Anexar foto, vídeo, áudio ou PDF', 'aria-label': 'Anexar arquivo', onclick: () => picker.click() }, '📎'),
-      c.kind === 'whatsapp' && mic, text, send), picker, capture);
+      c.kind === 'whatsapp' && mic, text, send), picker);
 }
 const NAMES = { imagem: 'Foto', video: 'Vídeo', audio: 'Áudio', documento: 'Documento', figurinha: 'Figurinha' };
 function mediaNode(m) {
