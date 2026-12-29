@@ -8,7 +8,7 @@ export function replyWindow({ kind, last_inbound_at, already_replied }, now = ne
   if (kind === 'comentario' && already_replied)
     return { open: false, until: null, reason: 'O comentário já recebeu a única resposta permitida. Aguarde a pessoa responder no direct.' };
   const until = new Date(new Date(last_inbound_at).getTime() + (kind === 'direct' ? 24 : 7 * 24) * H);
-  return until > now ? { open: true, until } : { open: false, until, reason: 'O prazo do Instagram para responder terminou.' };
+  return until > now ? { open: true, until } : { open: false, until, reason: 'O prazo do Instagram para responder por aqui terminou. Se a pessoa escrever de novo, ele reabre.' };
 }
 
 const SELECT = `
@@ -70,7 +70,8 @@ export function createInbox(db, adapters) {
          and ($3::text is null or strpos(lower(l.name), lower($3)) > 0)
          and ($4::boolean is null or l.is_lead = $4)
          order by c.last_message_at desc nulls last limit 200`, [status ?? null, !!waiting, search || null, lead]);
-      return rows.map(view);
+      // Com o prazo vencido não há o que responder por aqui: fica só em todos os leads.
+      return rows.map(view).filter((c) => !waiting || c.window.open);
     }),
 
     open: (tenantId, id) => db.tenant(tenantId, async (c) => {

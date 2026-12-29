@@ -111,7 +111,7 @@ test('motor: simples vai para o local, complexa para a nuvem, e um cobre o outro
   const ask = (local, cloud, t) => createAgent(db, inbox, { local, cloud }).ask(user, t);
   assert.equal((await ask(script('local', say('a')), script('nuvem', say('b')), 'quem está sem resposta?')).engine, 'local');
   assert.equal((await ask(script('local', new Error('x')), script('nuvem', say('b')), 'quem está sem resposta?')).engine, 'nuvem');
-  await assert.rejects(ask(undefined, undefined, 'oi'), /motor configurado/);
+  await assert.rejects(ask(undefined, undefined, 'oi'), /ainda não foi ligado/);
 });
 
 test('a API exige login e valida os dados', async () => {
@@ -173,4 +173,10 @@ test('contato antigo fica fora dos leads, sem texto guardado, até ela marcar', 
   await receive('Tia', 'whatsapp', { id: 'm3', text: 'segredo' });
   assert.equal((await inbox.open(a.tenantId, id)).messages.length, 1);
   await assert.rejects(inbox.setLead(b.tenantId, id, true), /não encontrada/);
+});
+
+test('quem está com o prazo vencido sai de sem resposta, mas continua nos leads', async () => {
+  await receive('Vencida', 'direct', { at: new Date(Date.now() - 30 * 3600e3) });
+  assert.equal((await inbox.list(a.tenantId, { search: 'Vencida', waiting: true })).length, 0);
+  assert.equal((await inbox.list(a.tenantId, { search: 'Vencida' })).length, 1);
 });

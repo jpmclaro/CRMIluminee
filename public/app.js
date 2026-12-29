@@ -1,7 +1,7 @@
 const root = document.getElementById('app');
 const STATUS = { novo: 'Novo', em_conversa: 'Em conversa', orcamento: 'Orçamento', fechado: 'Fechado', perdido: 'Perdido' };
 const KIND = { whatsapp: 'WhatsApp', direct: 'Direct', comentario: 'Comentário' };
-let view = 'inbox', current = null, filter = 'waiting', chat = [], busy = false, drawn = '';
+let view = 'inbox', current = null, filter = 'waiting', chat = [], busy = false, drawn = '', drawnMode = '', search = '', asking = '';
 
 // Tudo entra como texto, nunca como HTML: as mensagens vêm de desconhecidos.
 function h(tag, props = {}, ...kids) {
@@ -13,7 +13,8 @@ function h(tag, props = {}, ...kids) {
 function toast(text) {
   document.getElementById('toast')?.remove();
   document.body.append(h('div', { id: 'toast', role: 'alert' }, text));
-  setTimeout(() => document.getElementById('toast')?.remove(), 5000);
+  const el = document.getElementById('toast');
+  setTimeout(() => el.remove(), 4000);
 }
 async function api(path, data) {
   const res = await fetch(`/api${path}`, data && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
@@ -30,7 +31,6 @@ const attempt = (fn) => async (e) => {
   try { await fn(e); } catch (err) { toast(err.message); } finally { if (b) b.disabled = false; }
 };
 const when = (d) => new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-const deadline = (c) => c.waiting && (!c.window.open ? c.window.reason : c.window.until && `Responder até ${when(c.window.until)}`);
 
 function loginView() {
   view = 'login';
@@ -38,6 +38,7 @@ function loginView() {
   const password = h('input', { type: 'password', autocomplete: 'current-password', required: true, id: 'senha' });
   root.replaceChildren(h('form', { className: 'login', onsubmit: attempt(async () => {
     await api('/entrar', { email: email.value, password: password.value });
+    view = '';
     go('inbox');
   }) }, h('h1', {}, 'Entrar'), h('label', { htmlFor: 'email' }, 'E-mail'), email, h('label', { htmlFor: 'senha' }, 'Senha'), password,
     h('button', { className: 'pri' }, 'Entrar')));
@@ -49,48 +50,107 @@ function frame(title, main, extra, back) {
       !back && h('button', { onclick: () => go('account') }, 'Conta')),
     main, ...(extra ? [extra] : []), h('nav', {}, tab('inbox', 'Conversas'), tab('agent', 'Assistente'), tab('channels', 'Canais')));
 }
-function go(v, id = null) { view = v; current = id; drawn = ''; draw().catch((e) => toast(e.message)); }
+// Cada tela tem um endereço, para o botão voltar do celular voltar à tela anterior.
+function go(v, id = null) {
+  const hash = `#${v}${id ? `/${id}` : ''}`;
+  if (location.hash === hash) show(); else location.hash = hash;
+}
+function show() {
+  const [v, id] = location.hash.slice(1).split('/');
+  view = ['inbox', 'open', 'agent', 'channels', 'account'].includes(v) ? v : 'inbox';
+  current = id ?? null;
+  drawn = '';
+  draw().catch((e) => toast(e.message));
+}
+addEventListener('hashchange', () => { if (view !== 'login') show(); });
+
+// O que ela começou a escrever fica guardado no aparelho até enviar.
+const drafts = {
+  get: (id) => localStorage.getItem(`rascunho:${id}`) ?? '',
+  set: (id, text) => (text.trim() ? localStorage.setItem(`rascunho:${id}`, text) : localStorage.removeItem(`rascunho:${id}`)),
+  clear: () => Object.keys(localStorage).filter((k) => k.startsWith('rascunho:')).forEach((k) => localStorage.removeItem(k)),
+};
+
+function inboxFrame() {
+  const pick = (v, label) => h('button', { 'aria-pressed': String(filter === v), onclick: () => { filter = v; go('inbox'); } }, label);
+  let timer;
+  const box = h('input', { type: 'search', id: 'busca', placeholder: 'Buscar pelo nome', 'aria-label': 'Buscar pelo nome', value: search,
+    oninput: () => { search = box.value; clearTimeout(timer); timer = setTimeout(() => draw().catch((e) => toast(e.message)), 300); } });
+  frame('Conversas', h('main', {}, box,
+    h('div', { className: 'filters' }, pick('waiting', 'Sem resposta'), pick('all', 'Todos os leads'), pick('outside', 'Não são leads')),
+    h('p', { className: 'mut' }, { waiting: '', all: 'Lead é quem pode virar cliente.', outside: 'Contatos antigos e pessoais. Novas mensagens deles não são guardadas no CRM.' }[filter]),
+    h('div', { id: 'lista' })));
+}
+function row(c) {
+  const draft = c.is_lead && drafts.get(c.id);
+  const alert = !c.is_lead || !c.waiting ? '' : !c.window.open ? 'Prazo encerrado' : c.window.until ? `Responder até ${when(c.window.until)}` : 'Sem resposta';
+  return h('button', { className: 'item', onclick: () => go('open', c.id) },
+    h('div', { className: 'row' }, h('strong', {}, c.name), h('span', { className: 'mut' }, KIND[c.kind])),
+    h('p', {}, draft ? `Rascunho: ${draft}` : c.is_lead ? c.preview ?? 'Mensagens anteriores no celular' : `Escreveu em ${when(c.last_inbound_at)}`),
+    h('div', { className: 'row' }, h('span', { className: 'mut' }, c.is_lead ? STATUS[c.status] : ''), h('span', { className: 'warn' }, alert)));
+}
+
+function composer(c) {
+  if (!c.is_lead) return h('div', { className: 'composer mut' }, 'Fora dos leads: novas mensagens aparecem só no celular. Marque “É lead” para atender por aqui.');
+  if (!c.window.open) return h('div', { className: 'composer mut' }, c.window.reason);
+  const text = h('textarea', { id: 'texto', rows: 2, placeholder: 'Escreva a resposta', 'aria-label': 'Resposta', value: drafts.get(c.id), oninput: () => drafts.set(c.id, text.value) });
+  return h('div', { className: 'foot' },
+    c.kind === 'comentario' && h('p', { className: 'warn' }, 'O Instagram permite uma única resposta a este comentário. Escreva tudo nela: a conversa só continua se a pessoa responder.'),
+    h('form', { className: 'composer', onsubmit: attempt(async () => {
+      const sent = text.value;
+      try {
+        await api(`/conversas/${c.id}/responder`, { text: sent });
+        // Preserva o que ela tenha digitado enquanto a mensagem saía.
+        if (text.value === sent) text.value = '';
+        drafts.set(c.id, text.value);
+      } finally { if (view === 'open' && current === c.id) await draw(); }
+    }) }, text, h('button', { className: 'pri' }, 'Enviar')));
+}
+function thread(c, messages) {
+  const status = h('select', { 'aria-label': 'Situação', onchange: attempt(async () => { await api(`/conversas/${c.id}/situacao`, { status: status.value }); toast('Situação atualizada'); }) },
+    ...Object.entries(STATUS).map(([value, label]) => h('option', { value, selected: value === c.status }, label)));
+  const until = c.is_lead && c.waiting && c.window.open && c.window.until;
+  return h('main', {}, h('div', { className: 'row' }, h('span', { className: 'mut' }, [KIND[c.kind], c.origin_ref].filter(Boolean).join(' · ')), status),
+    h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: c.is_lead, onchange: attempt(async (e) => {
+      const lead = e.currentTarget.checked;
+      try { await api(`/conversas/${c.id}/lead`, { lead }); toast(lead ? 'Agora é lead' : 'Saiu dos leads'); } finally { drawn = ''; await draw(); }
+    }) }), 'É lead (pode virar cliente)'),
+    until && h('p', { className: 'warn' }, `Responder até ${when(until)}`),
+    ...messages.map((m) => h('div', { className: `msg ${m.direction === 'saida' ? 'mine' : ''}` }, m.body,
+      h('small', {}, `${when(m.created_at)}${m.status === 'falhou' ? ' · não enviada' : m.status === 'enviando' ? ' · enviando' : ''}`))));
+}
 
 async function draw() {
   if (view === 'inbox') {
-    const list = await api(`/conversas${{ waiting: '?waiting=true', all: '', outside: '?lead=false' }[filter]}`);
-    const key = JSON.stringify(list);
-    if (view !== 'inbox' || key === drawn) return;
+    const asked = `${filter}|${search}`;
+    const q = new URLSearchParams({ ...{ waiting: { waiting: true }, all: {}, outside: { lead: false } }[filter], ...(search.trim() && { search: search.trim() }) });
+    const list = await api(`/conversas?${q}`);
+    const key = JSON.stringify([asked, list]);
+    if (view !== 'inbox' || asked !== `${filter}|${search}` || key === drawn) return;
+    // Só a lista muda: a busca continua com o foco.
+    if (!drawn) inboxFrame();
     drawn = key;
-    const pick = (v, label) => h('button', { 'aria-pressed': String(filter === v), onclick: () => { filter = v; go('inbox'); } }, label);
-    frame('Conversas', h('main', {}, h('div', { className: 'filters' }, pick('waiting', 'Sem resposta'), pick('all', 'Todos os leads'), pick('outside', 'Não são leads')),
-      filter === 'outside' && h('p', { className: 'mut' }, 'Contatos antigos e pessoais. Novas mensagens deles não são guardadas no CRM.'),
-      ...(list.length ? list.map((c) => h('button', { className: 'item', onclick: () => go('open', c.id) },
-        h('div', { className: 'row' }, h('strong', {}, c.name), h('span', { className: 'mut' }, KIND[c.kind])),
-        h('p', {}, c.is_lead ? c.preview ?? 'Mensagens anteriores no celular' : `Escreveu em ${when(c.last_inbound_at)}`),
-        h('div', { className: 'row' }, h('span', { className: 'mut' }, c.is_lead ? STATUS[c.status] : ''), h('span', { className: 'warn' }, (c.is_lead && deadline(c)) || ''))))
-        : [h('p', { className: 'mut' }, { waiting: 'Ninguém está esperando resposta.', all: 'Nenhuma conversa ainda.', outside: 'Ninguém por aqui.' }[filter])])));
+    document.getElementById('lista').replaceChildren(...(list.length ? list.map(row)
+      : [h('p', { className: 'mut' }, search.trim() ? 'Ninguém com esse nome aqui.' : { waiting: 'Ninguém está esperando resposta.', all: 'Nenhuma conversa ainda.', outside: 'Ninguém por aqui.' }[filter])]));
   } else if (view === 'open') {
     const id = current;
     const { conversation: c, messages } = await api(`/conversas/${id}`);
     const key = JSON.stringify([c, messages]);
-    if (current !== id || key === drawn) return;
-    drawn = key;
-    const old = document.getElementById('texto')?.value ?? '';
-    const text = h('textarea', { id: 'texto', rows: 2, placeholder: 'Escreva a resposta', 'aria-label': 'Resposta', value: old });
-    const status = h('select', { 'aria-label': 'Situação', onchange: attempt(async () => { await api(`/conversas/${id}/situacao`, { status: status.value }); toast('Situação atualizada'); }) },
-      ...Object.entries(STATUS).map(([value, label]) => h('option', { value, selected: value === c.status }, label)));
-    const main = h('main', {}, h('div', { className: 'row' }, h('span', { className: 'mut' }, [KIND[c.kind], c.origin_ref].filter(Boolean).join(' · ')), status),
-      h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: c.is_lead, onchange: attempt(async (e) => {
-        const lead = e.currentTarget.checked;
-        try { await api(`/conversas/${id}/lead`, { lead }); toast(lead ? 'Agora é lead' : 'Saiu dos leads'); } finally { drawn = ''; await draw(); }
-      }) }), 'É lead'),
-      h('p', { className: 'warn' }, (c.is_lead && deadline(c)) || ''),
-      ...messages.map((m) => h('div', { className: `msg ${m.direction === 'saida' ? 'mine' : ''}` }, m.body,
-        h('small', {}, `${when(m.created_at)}${m.status === 'falhou' ? ' · não enviada' : m.status === 'enviando' ? ' · enviando' : ''}`))));
-    frame(c.name, main, !c.is_lead
-      ? h('div', { className: 'composer mut' }, 'Fora dos leads: novas mensagens aparecem só no celular. Marque “É lead” para atender por aqui.')
-      : c.window.open
-      ? h('form', { className: 'composer', onsubmit: attempt(async () => {
-          try { await api(`/conversas/${id}/responder`, { text: text.value }); text.value = ''; } finally { await draw(); }
-        }) }, text, h('button', { className: 'pri' }, 'Enviar'))
-      : h('div', { className: 'composer mut' }, c.window.reason), true);
-    main.scrollTop = main.scrollHeight;
+    if (view !== 'open' || current !== id || key === drawn) return;
+    // O campo de resposta só é refeito quando muda o que ela pode fazer: assim o teclado não fecha.
+    const mode = `${id}|${c.is_lead}|${c.window.open}`;
+    const old = drawn && document.querySelector('main');
+    const main = thread(c, messages);
+    if (old && mode === drawnMode) {
+      const atEnd = old.scrollHeight - old.scrollTop - old.clientHeight < 60;
+      const top = old.scrollTop;
+      old.replaceWith(main);
+      main.scrollTop = atEnd ? main.scrollHeight : top;
+    } else {
+      frame(c.name, main, composer(c), true);
+      main.scrollTop = main.scrollHeight;
+    }
+    drawn = key; drawnMode = mode;
   } else if (view === 'channels') {
     const channels = await api('/canais');
     const ch = channels.find((c) => c.kind === 'whatsapp_qr');
@@ -129,11 +189,11 @@ async function accountView() {
       h('label', { htmlFor: 'nova' }, 'Nova senha (mínimo 10 caracteres)'), next,
       h('label', { htmlFor: 'repetir' }, 'Repita a nova senha'), again,
       h('button', { className: 'pri' }, 'Trocar senha')),
-    h('p', {}, h('button', { onclick: attempt(async () => { await api('/sair', {}); chat = []; loginView(); }) }, 'Sair do CRM'))), null, true);
+    h('p', {}, h('button', { onclick: attempt(async () => { await api('/sair', {}); chat = []; asking = ''; drafts.clear(); loginView(); }) }, 'Sair do CRM'))), null, true);
 }
 
 function agentView() {
-  const text = h('textarea', { rows: 2, required: true, placeholder: 'Peça algo', 'aria-label': 'Pedido ao assistente' });
+  const text = h('textarea', { rows: 2, required: true, placeholder: 'Peça algo', 'aria-label': 'Pedido ao assistente', value: asking, oninput: () => { asking = text.value; } });
   const ask = async (value) => {
     const history = chat.filter((m) => m.content).slice(-10).map(({ role, content }) => ({ role, content: content.slice(0, 4000) }));
     chat.push({ role: 'user', content: value });
@@ -160,10 +220,10 @@ function agentView() {
       : [h('p', { className: 'mut' }, 'Peça do seu jeito. Por exemplo:'),
          h('button', { className: 'item', onclick: () => ask('Quem está sem resposta?') }, 'Quem está sem resposta?')]),
     busy && h('p', { className: 'mut' }, 'Pensando…'));
-  frame('Assistente', main, h('form', { className: 'composer', onsubmit: (e) => { e.preventDefault(); if (!busy) ask(text.value); } }, text,
+  frame('Assistente', main, h('form', { className: 'composer', onsubmit: (e) => { e.preventDefault(); if (!busy) { const value = text.value; asking = ''; ask(value); } } }, text,
     h('button', { className: 'pri', disabled: busy }, 'Pedir')));
   main.scrollTop = main.scrollHeight;
 }
 
 setInterval(() => { if (!document.hidden && ['inbox', 'open', 'channels'].includes(view)) draw().catch(() => {}); }, 5000);
-api('/eu').then(() => go('inbox')).catch(() => loginView());
+api('/eu').then(show).catch(() => loginView());

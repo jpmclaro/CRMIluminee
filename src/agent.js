@@ -113,7 +113,7 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
     async ask(user, text, history = []) {
       const task = taskOf(text);
       const engines = (task === 'simples' ? [local, cloud] : [cloud, local]).filter(Boolean);
-      if (!engines.length) throw new Refused('O assistente ainda não tem um motor configurado.');
+      if (!engines.length) throw new Refused('O assistente ainda não foi ligado. Fale com quem instalou o CRM.');
       const state = { changed: false, tokens: 0, proposals: [] };
       for (const engine of engines) {
         const start = Date.now();

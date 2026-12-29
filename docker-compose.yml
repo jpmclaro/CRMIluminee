@@ -32,8 +32,8 @@ services:
       LLM_NUVEM_KEY: ${LLM_NUVEM_KEY:-}
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes: [whatsapp:/whatsapp]
-    # Só o próprio PC acessa; o celular entra pelo túnel HTTPS.
-    ports: ["127.0.0.1:3210:3210"]
+    # Por padrão, só o próprio PC acessa.
+    ports: ["${CRM_ENDERECO:-127.0.0.1}:3210:3210"]
 volumes:
   dados:
   whatsapp:
