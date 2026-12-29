@@ -1,0 +1,131 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { migrate } from '../src/migrate.js';
+import { createDb } from '../src/db.js';
+import { createTenant } from '../src/auth.js';
+import { createInbox, replyWindow } from '../src/inbox.js';
+import { createAgent, taskOf } from '../src/agent.js';
+import { createServer } from '../src/server.js';
+
+const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
+const name = `crm_test_${process.pid}`;
+const url = (user) => { const u = new URL(base); u.pathname = name; if (user) { u.username = 'crm_app'; u.password = 'teste'; } return u.href; };
+let root, db, inbox, a, b, chA, sent, fail;
+
+before(async () => {
+  root = new pg.Client({ connectionString: base });
+  await root.connect();
+  await root.query(`create database ${name}`);
+  await migrate(url(), 'teste');
+  await migrate(url(), 'teste');
+  db = createDb(url(true));
+  const c = new pg.Client({ connectionString: url() });
+  await c.connect();
+  a = await createTenant(c, { tenant: 'A', name: 'A', email: 'a@exemplo.test', password: 'senha-de-teste' });
+  b = await createTenant(c, { tenant: 'B', name: 'B', email: 'b@exemplo.test', password: 'senha-de-teste' });
+  await c.end();
+  const { rows } = await db.tenant(a.tenantId, (q) => q.query("insert into channels (tenant_id, kind, name) values ($1, 'demo', 'x') returning id", [a.tenantId]));
+  chA = rows[0].id;
+  sent = [];
+  inbox = createInbox(db, { demo: { send: async (m) => { if (fail) throw new Error('fora do ar'); sent.push(m.text); return { externalId: `s${sent.length}` }; } } });
+});
+after(async () => { await db?.close(); await root.query(`drop database ${name}`); await root.end(); });
+
+const receive = (who, kind = 'whatsapp', extra = {}) =>
+  inbox.receive(a.tenantId, chA, { id: `m-${who}`, conversationId: who, name: who, kind, text: 'oi', ...extra });
+
+test('uma empresa não vê nem altera dados da outra', async () => {
+  const { conversationId } = await receive('Isolada');
+  assert.equal((await inbox.list(b.tenantId)).length, 0);
+  await assert.rejects(inbox.open(b.tenantId, conversationId), /não encontrada/);
+  await assert.rejects(inbox.setStatus(b.tenantId, conversationId, 'perdido'), /não encontrada/);
+  assert.equal((await db.pool.query('select * from leads')).rowCount, 0);
+  await assert.rejects(db.tenant(b.tenantId, (c) => c.query("insert into leads (tenant_id, name, origin) values ($1, 'x', 'x')", [a.tenantId])), /row-level security/);
+});
+
+test('aviso repetido, até simultâneo, não duplica', async () => {
+  const r = await Promise.all([receive('Repetida'), receive('Repetida')]);
+  assert.deepEqual(r.map((x) => x.duplicate).sort(), [false, true]);
+  assert.equal((await inbox.list(a.tenantId, { search: 'Repetida' })).length, 1);
+});
+
+test('responder envia, muda a situação e tira da fila', async () => {
+  const { conversationId } = await receive('Resposta');
+  const r = await inbox.reply(a.tenantId, conversationId, ' olá ');
+  assert.equal(sent.at(-1), 'olá');
+  assert.equal(r.conversation.status, 'em_conversa');
+  assert.equal(r.conversation.waiting, false);
+});
+
+test('falha no envio fica registrada e a conversa segue esperando', async () => {
+  const { conversationId } = await receive('Falha', 'comentario');
+  fail = true;
+  await assert.rejects(inbox.reply(a.tenantId, conversationId, 'olá'), /não foi enviada/);
+  fail = false;
+  const r = await inbox.open(a.tenantId, conversationId);
+  assert.equal(r.messages.at(-1).status, 'falhou');
+  assert.equal(r.conversation.waiting, true);
+  assert.equal(r.conversation.window.open, true);
+});
+
+test('comentário aceita uma única resposta, mesmo com dois cliques', async () => {
+  const { conversationId } = await receive('Comentou', 'comentario');
+  const n = sent.length;
+  const r = await Promise.allSettled([1, 2].map(() => inbox.reply(a.tenantId, conversationId, 'olá')));
+  assert.equal(r.filter((x) => x.status === 'fulfilled').length, 1);
+  assert.equal(sent.length, n + 1);
+});
+
+test('prazos do Instagram', () => {
+  const now = new Date('2026-12-30T12:00:00Z');
+  const at = (h) => new Date(now - h * 3600e3);
+  assert.equal(replyWindow({ kind: 'direct', last_inbound_at: at(23) }, now).open, true);
+  assert.equal(replyWindow({ kind: 'direct', last_inbound_at: at(25) }, now).open, false);
+  assert.equal(replyWindow({ kind: 'comentario', last_inbound_at: at(167) }, now).open, true);
+  assert.equal(replyWindow({ kind: 'comentario', last_inbound_at: at(169) }, now).open, false);
+  assert.equal(replyWindow({ kind: 'whatsapp', last_inbound_at: at(999) }, now).open, true);
+});
+
+const call = (name, args) => ({ message: { tool_calls: [{ id: '1', function: { name, arguments: JSON.stringify(args) } }] }, tokens: 5 });
+const script = (name, ...steps) => ({ name, chat: async () => { const s = steps.shift(); if (s instanceof Error) throw s; return s; } });
+const say = (content) => ({ message: { content }, tokens: 5 });
+
+test('o agente só prepara; o envio depende da aprovação e acontece uma vez', async () => {
+  await receive('Agenda');
+  const user = { id: a.userId, tenantId: a.tenantId };
+  const agent = createAgent(db, inbox, { cloud: script('nuvem', call('preparar_resposta', { nome: 'Agenda', texto: 'O prazo é 10 dias' }), say('Veja o rascunho')) });
+  const n = sent.length;
+  const r = await agent.ask(user, 'responde para a Agenda que o prazo é 10 dias');
+  assert.equal(sent.length, n);
+  assert.equal(r.proposals.length, 1);
+  await assert.rejects(agent.decide({ id: b.userId, tenantId: b.tenantId }, r.proposals[0].id, true), /já foi resolvido/);
+  await Promise.allSettled([agent.decide(user, r.proposals[0].id, true), agent.decide(user, r.proposals[0].id, true)]);
+  assert.equal(sent.length, n + 1);
+});
+
+test('motor: simples vai para o local, complexa para a nuvem, e um cobre o outro', async () => {
+  assert.equal(taskOf('quem está sem resposta?'), 'simples');
+  assert.equal(taskOf('responde para a Ana que sim'), 'complexa');
+  const user = { id: a.userId, tenantId: a.tenantId };
+  const ask = (local, cloud, t) => createAgent(db, inbox, { local, cloud }).ask(user, t);
+  assert.equal((await ask(script('local', say('a')), script('nuvem', say('b')), 'quem está sem resposta?')).engine, 'local');
+  assert.equal((await ask(script('local', new Error('x')), script('nuvem', say('b')), 'quem está sem resposta?')).engine, 'nuvem');
+  await assert.rejects(ask(undefined, undefined, 'oi'), /motor configurado/);
+});
+
+test('a API exige login e valida os dados', async () => {
+  const app = await createServer({ db, inbox, agent: createAgent(db, inbox) });
+  const post = (url, payload, cookies) => app.inject({ method: 'POST', url, payload, cookies });
+  assert.equal((await app.inject('/api/conversas')).statusCode, 401);
+  assert.equal((await post('/api/entrar', { email: 'a@exemplo.test', password: 'errada' })).statusCode, 401);
+  const ok = await post('/api/entrar', { email: 'A@exemplo.test', password: 'senha-de-teste' });
+  const cookies = { sessao: ok.cookies[0].value };
+  const list = await app.inject({ url: '/api/conversas?waiting=true', cookies });
+  assert.equal(list.statusCode, 200);
+  assert.ok(list.json().every((c) => c.waiting));
+  assert.equal((await post(`/api/conversas/${list.json()[0].id}/situacao`, { status: 'x' }, cookies)).statusCode, 400);
+  await post('/api/sair', {}, cookies);
+  assert.equal((await app.inject({ url: '/api/conversas', cookies })).statusCode, 401);
+  await app.close();
+});
