@@ -52,5 +52,6 @@ Falta:
 - testar o WhatsApp com um número real;
 - testar a LLM local com pedidos típicos;
 - criar o aplicativo na Meta e testar o Instagram com a conta real;
-- pedidos por áudio e envio de imagens;
+- testar fotos, vídeos e áudios com o número real, e levá-los ao Instagram (precisa do endereço HTTPS);
+- pedidos por áudio ao assistente;
 - túnel HTTPS (use `HTTPS=1`) e backup diário fora do PC.

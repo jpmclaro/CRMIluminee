@@ -16,7 +16,8 @@ test('lê mensagens individuais e ignora grupos, status e reações', () => {
   assert.equal(parseMessage(msg('status@broadcast', { conversation: 'oi' })), null);
   assert.equal(parseMessage(msg('5511@s.whatsapp.net', { reactionMessage: { text: '❤' } }))?.name, undefined);
   assert.equal(parseMessage(msg('9@lid', { conversation: 'oi' }, { remoteJidAlt: '5511@s.whatsapp.net' })).conversationId, '5511@s.whatsapp.net');
-  assert.equal(parseMessage(msg('5511@s.whatsapp.net', { imageMessage: { caption: 'assim' } })).text, '[Imagem: veja no celular] assim');
+  const photo = parseMessage(msg('5511@s.whatsapp.net', { imageMessage: { caption: 'assim', mimetype: 'image/jpeg' } }));
+  assert.deepEqual([photo.text, photo.media.kind], ['assim', 'imagem']);
 });
 
 test('mostra o QR, conecta, envia sem duplicar a cópia e desconecta', async () => {

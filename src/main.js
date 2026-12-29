@@ -1,8 +1,10 @@
+import path from 'node:path';
 import { createDb } from './db.js';
 import { migrate } from './migrate.js';
 import { createAdapters } from './channels/index.js';
 import { createWhatsapp } from './channels/whatsapp-qr.js';
 import { createInstagram } from './channels/instagram.js';
+import { createMedia } from './media.js';
 import { createInbox } from './inbox.js';
 import { createAgent, createEngine } from './agent.js';
 import { createServer } from './server.js';
@@ -10,13 +12,15 @@ import { createServer } from './server.js';
 const env = process.env;
 if (env.ADMIN_DATABASE_URL) await migrate(env.ADMIN_DATABASE_URL, env.APP_DB_PASSWORD);
 const db = createDb(env.DATABASE_URL);
-const whatsapp = createWhatsapp({ dir: env.WHATSAPP_DIR ?? './dados-whatsapp', receive: (...a) => inbox.receive(...a), remember: (...a) => inbox.remember(...a) });
+const media = createMedia(path.resolve(env.MIDIAS_DIR ?? './midias'));
+const whatsapp = createWhatsapp({
+  media, setMedia: (...a) => inbox.setMedia(...a), dir: env.WHATSAPP_DIR ?? './dados-whatsapp', receive: (...a) => inbox.receive(...a), remember: (...a) => inbox.remember(...a) });
 const instagram = createInstagram({ db, receive: (...a) => inbox.receive(...a) });
 const inbox = createInbox(db, createAdapters({ whatsapp_qr: whatsapp, instagram }));
 const meta = { appSecret: env.INSTAGRAM_APP_SECRET, verifyToken: env.INSTAGRAM_VERIFY_TOKEN };
 const engine = (name, p) => env[`${p}_URL`] && createEngine({ name, url: env[`${p}_URL`], model: env[`${p}_MODEL`], key: env[`${p}_KEY`] });
 const agent = createAgent(db, inbox, { local: engine('local', 'LLM_LOCAL'), cloud: engine('nuvem', 'LLM_NUVEM') });
-const app = await createServer({ db, inbox, agent, whatsapp, instagram, meta, secure: env.HTTPS === '1' });
+const app = await createServer({ db, inbox, agent, whatsapp, instagram, media, meta, secure: env.HTTPS === '1' });
 await app.listen({ host: '0.0.0.0', port: Number(env.PORT ?? 3210) });
 console.log('CRM no ar');
 for (const { id } of (await db.pool.query('select id from tenants')).rows) {

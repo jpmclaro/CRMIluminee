@@ -21,6 +21,7 @@ services:
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?defina no .env}
       DATABASE_URL: postgres://crm_app:${APP_DB_PASSWORD}@db:5432/crm
       WHATSAPP_DIR: /whatsapp
+      MIDIAS_DIR: /midias
       HTTPS: ${HTTPS:-0}
       CHAVE_SEGREDOS: ${CHAVE_SEGREDOS:-}
       INSTAGRAM_APP_SECRET: ${INSTAGRAM_APP_SECRET:-}
@@ -31,9 +32,10 @@ services:
       LLM_NUVEM_MODEL: ${LLM_NUVEM_MODEL:-}
       LLM_NUVEM_KEY: ${LLM_NUVEM_KEY:-}
     extra_hosts: ["host.docker.internal:host-gateway"]
-    volumes: [whatsapp:/whatsapp]
+    volumes: ["whatsapp:/whatsapp", "midias:/midias"]
     # Por padrão, só o próprio PC acessa.
     ports: ["${CRM_ENDERECO:-127.0.0.1}:3210:3210"]
 volumes:
   dados:
   whatsapp:
+  midias:

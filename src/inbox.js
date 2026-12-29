@@ -16,7 +16,7 @@ const SELECT = `
     l.id as lead_id, l.is_lead, l.name, l.status, l.origin, l.origin_ref, ch.kind as channel_kind, ch.external_id as channel_external_id,
     exists (select 1 from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id
       and m.direction = 'saida' and m.status <> 'falhou') as already_replied,
-    (select body from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id order by seq desc limit 1) as preview
+    (select coalesce(nullif(body, ''), '[' || (media->>'kind') || ']') from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id order by seq desc limit 1) as preview
   from conversations c
   join leads l on l.tenant_id = c.tenant_id and l.id = c.lead_id
   join channels ch on ch.tenant_id = c.tenant_id and ch.id = c.channel_id`;
@@ -51,17 +51,17 @@ export function createInbox(db, adapters) {
       }
       const at = m.at ?? new Date();
       // De quem não é lead, o CRM guarda só quando escreveu, nunca o texto.
-      const { rowCount } = !conv.is_lead ? { rowCount: 1 } : await c.query(
-        `insert into messages (tenant_id, conversation_id, direction, author, body, external_id, status, created_at)
-         values ($1, $2, $6, $7, $3, $4, $8, $5) on conflict do nothing`,
-        [tenantId, conv.id, m.text, m.id, at, ...(m.fromMe ? ['saida', 'usuaria', 'enviada'] : ['entrada', 'cliente', 'recebida'])]);
+      const { rowCount, rows: [saved] = [] } = !conv.is_lead ? { rowCount: 1 } : await c.query(
+        `insert into messages (tenant_id, conversation_id, direction, author, body, external_id, status, created_at, media)
+         values ($1, $2, $6, $7, $3, $4, $8, $5, $9) on conflict do nothing returning id`,
+        [tenantId, conv.id, m.text, m.id, at, ...(m.fromMe ? ['saida', 'usuaria', 'enviada'] : ['entrada', 'cliente', 'recebida']), m.media ? { ...m.media, state: 'baixando' } : null]);
       if (rowCount) await c.query(
         `update conversations set last_direction = case when last_message_at is null or $2 >= last_message_at then $3 else last_direction end,
            last_inbound_at = case when $3 = 'entrada' then greatest(last_inbound_at, $2) else last_inbound_at end,
            last_message_at = greatest(last_message_at, $2) where id = $1`, [conv.id, at, m.fromMe ? 'saida' : 'entrada']);
       if (rowCount && m.fromMe && conv.is_lead) await c.query(
         "update leads set status = 'em_conversa' where status = 'novo' and id = (select lead_id from conversations where id = $1)", [conv.id]);
-      return { conversationId: conv.id, duplicate: !rowCount };
+      return { conversationId: conv.id, duplicate: !rowCount, ...(m.media && saved && { mediaFor: saved.id }) };
     }),
 
     list: (tenantId, { status, waiting, search, lead = true } = {}) => db.tenant(tenantId, async (c) => {
@@ -77,9 +77,17 @@ export function createInbox(db, adapters) {
     open: (tenantId, id) => db.tenant(tenantId, async (c) => {
       const conversation = await one(c, id);
       const { rows } = await c.query(
-        `select id, direction, author, body, status, error, created_at from
+        `select id, direction, author, body, status, error, created_at, media - 'file' as media from
          (select * from messages where conversation_id = $1 order by seq desc limit 200) m order by seq`, [id]);
       return { conversation, messages: rows };
+    }),
+
+    setMedia: (tenantId, messageId, media) => db.tenant(tenantId, (c) =>
+      c.query('update messages set media = media || $2 where id = $1', [messageId, media])),
+    media: (tenantId, messageId) => db.tenant(tenantId, async (c) => {
+      const { rows: [r] } = await c.query("select media from messages where id = $1 and media->>'state' = 'pronta'", [messageId]);
+      if (!r) throw new Refused('Arquivo não encontrado');
+      return r.media;
     }),
 
     setLead: (tenantId, id, lead) => db.tenant(tenantId, async (c) => {
@@ -100,25 +108,28 @@ export function createInbox(db, adapters) {
       return one(c, id);
     }),
 
-    async reply(tenantId, id, text, author = 'usuaria') {
-      if (!text?.trim()) throw new Refused('Escreva a mensagem');
+    async reply(tenantId, id, text, author = 'usuaria', media = null) {
+      text = text?.trim() ?? '';
+      if (!text && !media) throw new Refused('Escreva a mensagem');
       const { conv, msg } = await db.tenant(tenantId, async (c) => {
         // A trava impede duas respostas simultâneas ao mesmo comentário.
         await c.query('select 1 from conversations where id = $1 for update', [id]);
         const conv = await one(c, id);
         if (!conv.is_lead) throw new Refused('Marque o contato como lead para responder pelo CRM');
         if (!conv.window.open) throw new Refused(conv.window.reason);
-        if (conv.kind !== 'whatsapp' && Buffer.byteLength(text.trim()) > 1000)
+        if (conv.kind !== 'whatsapp' && Buffer.byteLength(text) > 1000)
           throw new Refused('O Instagram aceita no máximo cerca de 1.000 letras por mensagem. Encurte o texto.');
         if (!adapters[conv.channel_kind]) throw new Refused('Este canal ainda não está conectado');
+        if (media && conv.channel_kind !== 'demo' && !adapters[conv.channel_kind].media)
+          throw new Refused('O envio de arquivos ainda não funciona neste canal');
         const { rows: [msg] } = await c.query(
-          `insert into messages (tenant_id, conversation_id, direction, author, body, status)
-           values ($1, $2, 'saida', $3, $4, 'enviando') returning id`, [tenantId, id, author, text.trim()]);
+          `insert into messages (tenant_id, conversation_id, direction, author, body, status, media)
+           values ($1, $2, 'saida', $3, $4, 'enviando', $5) returning id`, [tenantId, id, author, text, media]);
         return { conv, msg };
       });
       let sent, error;
       try {
-        sent = await adapters[conv.channel_kind].send({ tenantId, channel: { id: conv.channel_id, external_id: conv.channel_external_id }, conversation: conv, text: text.trim() });
+        sent = await adapters[conv.channel_kind].send({ tenantId, channel: { id: conv.channel_id, external_id: conv.channel_external_id }, conversation: conv, text, media });
       } catch (e) { error = e; }
       await db.tenant(tenantId, async (c) => {
         // A cópia que o canal devolve pode chegar antes desta confirmação.

@@ -2,13 +2,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import * as baileys from 'baileys';
 import QRCode from 'qrcode';
+import { MAX } from '../media.js';
 
 const { Browsers, DisconnectReason, getContentType, normalizeMessageContent, generateMessageIDV2 } = baileys;
 const silent = { level: 'silent', child: () => silent, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
-const LABEL = {
-  imageMessage: 'Imagem', videoMessage: 'Vídeo', audioMessage: 'Áudio', documentMessage: 'Documento',
-  stickerMessage: 'Figurinha', locationMessage: 'Localização', contactMessage: 'Contato',
-};
+const LABEL = { locationMessage: 'Localização', contactMessage: 'Contato' };
+const MEDIA = { imageMessage: 'imagem', videoMessage: 'video', audioMessage: 'audio', documentMessage: 'documento', stickerMessage: 'figurinha' };
 
 // Só conversas individuais viram lead: grupos, status e canais ficam de fora.
 export function parseMessage(m) {
@@ -19,16 +18,26 @@ export function parseMessage(m) {
   if (!type) return null;
   const c = content[type];
   const written = type === 'conversation' ? c : type === 'extendedTextMessage' ? c.text : c?.caption;
-  const text = LABEL[type] ? `[${LABEL[type]}: veja no celular]${written ? ` ${written}` : ''}` : written;
-  if (!text) return null;
+  const media = MEDIA[type] && { kind: MEDIA[type], mime: c.mimetype ?? '', name: c.fileName ?? '' };
+  const text = LABEL[type] ? `[${LABEL[type]}: veja no celular]${written ? ` ${written}` : ''}` : written ?? '';
+  if (!text && !media) return null;
   // A mesma pessoa pode chegar pelo telefone ou por um código interno: o telefone tem preferência.
   const jid = [remoteJid, remoteJidAlt].find((j) => j?.endsWith('@s.whatsapp.net')) ?? remoteJid;
   return {
-    id, conversationId: jid, aliases: [remoteJid, remoteJidAlt].filter(Boolean), kind: 'whatsapp', text, fromMe: !!fromMe,
+    id, conversationId: jid, aliases: [remoteJid, remoteJidAlt].filter(Boolean), kind: 'whatsapp', text, media, size: media ? Number(c.fileLength ?? 0) : 0, fromMe: !!fromMe,
     name: (!fromMe && m.pushName) || jid.split('@')[0],
     at: new Date(Number(m.messageTimestamp) * 1000),
   };
 }
+
+const content = (m, file, text) => {
+  const source = { url: file };
+  const extra = { mimetype: m.mime, ...(text && { caption: text }) };
+  if (m.kind === 'imagem') return { image: source, ...extra };
+  if (m.kind === 'video') return { video: source, ...extra };
+  if (m.kind === 'audio') return { audio: source, mimetype: 'audio/ogg; codecs=opus', ptt: true };
+  return { document: source, fileName: m.name || 'arquivo.pdf', ...extra };
+};
 
 // Das conversas que o celular envia após o QR code, aproveita só quem são as pessoas.
 export function knownFrom({ chats = [], lidPnMappings = [] }) {
@@ -38,7 +47,7 @@ export function knownFrom({ chats = [], lidPnMappings = [] }) {
   return [...set];
 }
 
-export function createWhatsapp({ dir, receive, remember, syncWait = 90e3, connect = baileys.makeWASocket }) {
+export function createWhatsapp({ dir, receive, remember, media, setMedia, download = baileys.downloadMediaMessage, syncWait = 90e3, connect = baileys.makeWASocket }) {
   const live = new Map(); // channelId -> { state, qr, sock, stopped, own }
   const errors = new Map(); // por que a última tentativa parou
   const folder = (id) => path.join(dir, id);
@@ -50,6 +59,17 @@ export function createWhatsapp({ dir, receive, remember, syncWait = 90e3, connec
         await new Promise((r) => setTimeout(r, i * 1000));
       }
     }
+  }
+
+  // Baixa depois de gravar a mensagem, para um arquivo grande não atrasar as outras.
+  async function fetchMedia(tenantId, messageId, raw, m, sock) {
+    let done = { state: 'falhou' };
+    try {
+      if (m.size > MAX) throw new Error('maior que o limite');
+      const stream = await download(raw, 'stream', {}, { logger: silent, reuploadRequest: sock.updateMediaMessage });
+      done = await media.fromClient(tenantId, stream, m.media);
+    } catch (e) { console.error('Mídia do WhatsApp não baixada:', e.message); }
+    await setMedia(tenantId, messageId, done);
   }
 
   async function open(tenantId, channelId, entry) {
@@ -75,7 +95,9 @@ export function createWhatsapp({ dir, receive, remember, syncWait = 90e3, connec
       await entry.known;
       for (const raw of messages) {
         const m = parseMessage(raw);
-        if (m && !entry.own.has(m.id)) await deliver(tenantId, channelId, m);
+        if (!m || entry.own.has(m.id)) continue;
+        const r = await deliver(tenantId, channelId, m);
+        if (r?.mediaFor) fetchMedia(tenantId, r.mediaFor, raw, m, sock).catch((e) => console.error('Mídia não gravada:', e.message));
       }
     });
     sock.ev.on('connection.update', async ({ connection, qr, lastDisconnect }) => {
@@ -129,13 +151,14 @@ export function createWhatsapp({ dir, receive, remember, syncWait = 90e3, connec
       await fs.rm(folder(channelId), { recursive: true, force: true });
     },
     close() { for (const e of live.values()) { e.stopped = true; e.sock?.end?.(); } live.clear(); },
-    async send({ channel, conversation, text }) {
+    media: true,
+    async send({ tenantId, channel, conversation, text, media: file }) {
       const e = live.get(channel.id);
       if (e?.state !== 'conectado') throw new Error('WhatsApp desconectado');
       const messageId = generateMessageIDV2(e.sock.user?.id);
       e.own.add(messageId); // o WhatsApp devolve uma cópia do que enviamos
       if (e.own.size > 500) e.own.delete(e.own.values().next().value);
-      await e.sock.sendMessage(conversation.external_id, { text }, { messageId });
+      await e.sock.sendMessage(conversation.external_id, file ? content(file, media.path(tenantId, file.file), text) : { text }, { messageId });
       return { externalId: messageId };
     },
   };

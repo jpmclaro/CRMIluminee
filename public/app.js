@@ -1,7 +1,7 @@
 const root = document.getElementById('app');
 const STATUS = { novo: 'Novo', em_conversa: 'Em conversa', orcamento: 'Orçamento', fechado: 'Fechado', perdido: 'Perdido' };
 const KIND = { whatsapp: 'WhatsApp', direct: 'Direct', comentario: 'Comentário' };
-let view = 'inbox', current = null, filter = 'waiting', chat = [], busy = false, drawn = '', drawnMode = '', search = '', asking = '';
+let view = 'inbox', current = null, filter = 'waiting', chat = [], busy = false, drawn = '', drawnMode = '', search = '', asking = '', atEnd = true;
 
 // Tudo entra como texto, nunca como HTML: as mensagens vêm de desconhecidos.
 function h(tag, props = {}, ...kids) {
@@ -16,8 +16,8 @@ function toast(text) {
   const el = document.getElementById('toast');
   setTimeout(() => el.remove(), 4000);
 }
-async function api(path, data) {
-  const res = await fetch(`/api${path}`, data && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
+async function api(path, data, raw) {
+  const res = await fetch(`/api${path}`, raw ?? (data && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }))
     .catch(() => { throw new Error('Sem conexão com o CRM'); });
   const out = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== '/entrar') { loginView(); throw new Error('Entre de novo'); }
@@ -93,31 +93,97 @@ function row(c) {
 function composer(c) {
   if (!c.is_lead) return h('div', { className: 'composer mut' }, 'Fora dos leads: novas mensagens aparecem só no celular. Marque “É lead” para atender por aqui.');
   if (!c.window.open) return h('div', { className: 'composer mut' }, c.window.reason);
+  let file = null, recorder = null;
   const text = h('textarea', { id: 'texto', rows: 2, placeholder: 'Escreva a resposta', 'aria-label': 'Resposta', value: drafts.get(c.id), oninput: () => drafts.set(c.id, text.value) });
-  return h('div', { className: 'foot' },
+  const pending = h('div', {});
+  const send = h('button', { className: 'pri' }, 'Enviar');
+  const setLabel = (label) => { send.textContent = label; };
+  const attach = (f) => {
+    pending.querySelectorAll('[src]').forEach((el) => URL.revokeObjectURL(el.src));
+    file = f;
+    picker.value = capture.value = '';
+    if (!f) return pending.replaceChildren();
+    const src = URL.createObjectURL(f);
+    pending.replaceChildren(h('div', { className: 'pending' },
+      f.type.startsWith('image/') ? h('img', { src, alt: 'Foto escolhida' }) : f.type.startsWith('video/') ? h('video', { src, controls: true }) : f.type.startsWith('audio/') ? h('audio', { src, controls: true }) : h('span', {}, f.name),
+      h('button', { type: 'button', onclick: () => attach(null) }, 'Remover')));
+  };
+  const input = (props) => { const el = h('input', { type: 'file', hidden: true, ...props, onchange: () => el.files[0] && attach(el.files[0]) }); return el; };
+  const picker = input({ accept: 'image/jpeg,image/png,image/webp,video/*,audio/*,application/pdf', id: 'arquivo' });
+  // Sem HTTPS o navegador não libera o microfone: neste caso, abre o gravador do celular.
+  const capture = input({ accept: 'audio/*', capture: 'user' });
+  const mic = h('button', { type: 'button', className: 'icon', 'aria-label': 'Gravar áudio', title: 'Gravar áudio', onclick: async () => {
+    if (recorder) return recorder.stop();
+    if (!navigator.mediaDevices || !window.MediaRecorder) return capture.click();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const parts = [];
+      recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (e) => parts.push(e.data);
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        attach(new File(parts, 'audio', { type: recorder.mimeType.split(';')[0] }));
+        recorder = null; send.disabled = false;
+        mic.textContent = '🎤'; mic.setAttribute('aria-label', 'Gravar áudio');
+      };
+      recorder.start();
+      send.disabled = true;
+      mic.textContent = '⏹'; mic.setAttribute('aria-label', 'Parar gravação');
+      pending.replaceChildren(h('div', { className: 'pending warn' }, 'Gravando… toque em ⏹ para terminar.'));
+    } catch { recorder = null; toast('Libere o microfone no navegador para gravar.'); }
+  } }, '🎤');
+  return h('div', { className: 'foot' }, pending,
     c.kind === 'comentario' && h('p', { className: 'warn' }, 'O Instagram permite uma única resposta a este comentário. Escreva tudo nela: a conversa só continua se a pessoa responder.'),
     h('form', { className: 'composer', onsubmit: attempt(async () => {
-      const sent = text.value;
+      if (recorder) return;
+      const sent = file?.type.startsWith('audio/') ? '' : text.value;
       try {
-        await api(`/conversas/${c.id}/responder`, { text: sent });
+        if (file) {
+          setLabel('Enviando…');
+          await api(`/conversas/${c.id}/midia`, null, { method: 'POST', body: file,
+            headers: { 'content-type': file.type, 'x-nome': encodeURIComponent(file.name ?? ''), 'x-legenda': encodeURIComponent(sent) } });
+          attach(null);
+        } else await api(`/conversas/${c.id}/responder`, { text: sent });
         // Preserva o que ela tenha digitado enquanto a mensagem saía.
         if (text.value === sent) text.value = '';
         drafts.set(c.id, text.value);
-      } finally { if (view === 'open' && current === c.id) await draw(); }
-    }) }, text, h('button', { className: 'pri' }, 'Enviar')));
+      } finally { setLabel('Enviar'); if (view === 'open' && current === c.id) await draw(); }
+    }) }, c.kind === 'whatsapp' && h('button', { type: 'button', className: 'icon', title: 'Anexar foto, vídeo, áudio ou PDF', 'aria-label': 'Anexar arquivo', onclick: () => picker.click() }, '📎'),
+      c.kind === 'whatsapp' && mic, text, send), picker, capture);
 }
-function thread(c, messages) {
+const NAMES = { imagem: 'Foto', video: 'Vídeo', audio: 'Áudio', documento: 'Documento', figurinha: 'Figurinha' };
+function mediaNode(m) {
+  const { kind, state, name } = m.media;
+  const src = `/api/midias/${m.id}`;
+  const lost = state === 'falhou' || (state === 'baixando' && Date.now() - new Date(m.created_at) > 15 * 60e3);
+  if (state !== 'pronta') return h('em', {}, lost ? `${NAMES[kind]}: veja no celular` : `${NAMES[kind]}: carregando…`);
+  if (kind === 'imagem' || kind === 'figurinha') return h('a', { href: src, target: '_blank', rel: 'noopener' }, h('img', { src, alt: NAMES[kind], loading: 'lazy' }));
+  if (kind === 'video') return h('video', { src, controls: true, preload: 'metadata' });
+  if (kind === 'audio') return h('audio', { src, controls: true, preload: 'metadata' });
+  return h('a', { href: src, target: '_blank', rel: 'noopener' }, name || 'Abrir documento');
+}
+function bubble(m) {
+  const el = h('div', { className: `msg ${m.direction === 'saida' ? 'mine' : ''}` }, m.media && mediaNode(m), m.body,
+    h('small', {}, `${when(m.created_at)}${m.status === 'falhou' ? ' · não enviada' : m.status === 'enviando' ? ' · enviando' : ''}`));
+  el.dataset.key = JSON.stringify(m);
+  return el;
+}
+// Mexe só no que mudou: um áudio tocando não pode parar quando chega outra mensagem.
+function patch(box, messages) {
+  const keys = new Set(messages.map((m) => JSON.stringify(m)));
+  for (const el of [...box.children]) if (!keys.has(el.dataset.key)) el.remove();
+  messages.forEach((m, i) => { if (box.children[i]?.dataset.key !== JSON.stringify(m)) box.insertBefore(bubble(m), box.children[i] ?? null); });
+}
+function thread(c) {
   const status = h('select', { 'aria-label': 'Situação', onchange: attempt(async () => { await api(`/conversas/${c.id}/situacao`, { status: status.value }); toast('Situação atualizada'); }) },
     ...Object.entries(STATUS).map(([value, label]) => h('option', { value, selected: value === c.status }, label)));
   const until = c.is_lead && c.waiting && c.window.open && c.window.until;
-  return h('main', {}, h('div', { className: 'row' }, h('span', { className: 'mut' }, [KIND[c.kind], c.origin_ref].filter(Boolean).join(' · ')), status),
+  return h('div', { id: 'topo' }, h('div', { className: 'row' }, h('span', { className: 'mut' }, [KIND[c.kind], c.origin_ref].filter(Boolean).join(' · ')), status),
     h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: c.is_lead, onchange: attempt(async (e) => {
       const lead = e.currentTarget.checked;
       try { await api(`/conversas/${c.id}/lead`, { lead }); toast(lead ? 'Agora é lead' : 'Saiu dos leads'); } finally { drawn = ''; await draw(); }
     }) }), 'É lead (pode virar cliente)'),
-    until && h('p', { className: 'warn' }, `Responder até ${when(until)}`),
-    ...messages.map((m) => h('div', { className: `msg ${m.direction === 'saida' ? 'mine' : ''}` }, m.body,
-      h('small', {}, `${when(m.created_at)}${m.status === 'falhou' ? ' · não enviada' : m.status === 'enviando' ? ' · enviando' : ''}`))));
+    until && h('p', { className: 'warn' }, `Responder até ${when(until)}`));
 }
 
 async function draw() {
@@ -139,17 +205,19 @@ async function draw() {
     if (view !== 'open' || current !== id || key === drawn) return;
     // O campo de resposta só é refeito quando muda o que ela pode fazer: assim o teclado não fecha.
     const mode = `${id}|${c.is_lead}|${c.window.open}`;
-    const old = drawn && document.querySelector('main');
-    const main = thread(c, messages);
-    if (old && mode === drawnMode) {
-      const atEnd = old.scrollHeight - old.scrollTop - old.clientHeight < 60;
-      const top = old.scrollTop;
-      old.replaceWith(main);
-      main.scrollTop = atEnd ? main.scrollHeight : top;
-    } else {
+    let main = drawn && mode === drawnMode && document.querySelector('main');
+    if (main) document.getElementById('topo').replaceWith(thread(c));
+    else {
+      main = h('main', {}, thread(c), h('div', { id: 'mensagens' }));
       frame(c.name, main, composer(c), true);
-      main.scrollTop = main.scrollHeight;
+      // Fica no fim da conversa, mesmo quando uma foto carrega depois, a menos que ela tenha rolado para cima.
+      atEnd = true;
+      const box = main;
+      box.addEventListener('scroll', () => { atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60; });
+      for (const e of ['load', 'loadedmetadata']) box.addEventListener(e, () => { if (atEnd) box.scrollTop = box.scrollHeight; }, true);
     }
+    patch(document.getElementById('mensagens'), messages);
+    if (atEnd) main.scrollTop = main.scrollHeight;
     drawn = key; drawnMode = mode;
   } else if (view === 'channels') {
     const channels = await api('/canais');

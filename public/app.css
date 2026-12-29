@@ -25,6 +25,10 @@ form.login { margin:auto; width:min(360px,90%); display:grid; gap:12px; }
 .msg small { display:block; color:var(--mut); }
 .draft { background:var(--card); border:2px solid var(--pri); border-radius:14px; padding:12px; margin-bottom:10px; display:grid; gap:10px; }
 .draft .row button { flex:1; }
+.msg img,.msg video { display:block; max-width:100%; max-height:50vh; border-radius:10px; }
+.msg audio { display:block; width:min(260px,65vw); }
+.pending { display:flex; align-items:center; gap:10px; padding:10px 16px 0; } .pending img,.pending video { max-height:90px; max-width:120px; border-radius:8px; } .pending audio { flex:1; min-width:0; } .pending span { flex:1; overflow-wrap:anywhere; }
+.composer .icon { padding:0; width:46px; flex:none; font-size:20px; }
 .foot { background:var(--card); border-top:1px solid var(--line); } .foot p { margin:10px 16px 0; } .foot .composer { border:0; }
 #busca { width:100%; margin-bottom:12px; }
 .composer { display:flex; gap:8px; padding:10px 16px; background:var(--card); border-top:1px solid var(--line); }

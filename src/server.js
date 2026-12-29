@@ -1,9 +1,11 @@
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import fstatic from '@fastify/static';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changePassword, login, logout, userFor } from './auth.js';
 import { Refused } from './inbox.js';
+import { MAX } from './media.js';
 import { validSignature } from './channels/instagram.js';
 
 const uuid = { type: 'string', format: 'uuid' };
@@ -12,7 +14,7 @@ const body = (properties, required = Object.keys(properties)) => ({ type: 'objec
 const str = (maxLength, minLength = 0) => ({ type: 'string', maxLength, minLength });
 const status = { type: 'string', enum: ['novo', 'em_conversa', 'orcamento', 'fechado', 'perdido'] };
 
-export async function createServer({ db, inbox, agent, whatsapp, instagram, meta = {}, secure = false, logger = false }) {
+export async function createServer({ db, inbox, agent, whatsapp, instagram, media, meta = {}, secure = false, logger = false }) {
   const app = Fastify({ logger, bodyLimit: 200_000 });
   await app.register(cookie);
   await app.register(fstatic, { root: fileURLToPath(new URL('../public', import.meta.url)) });
@@ -25,7 +27,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, meta
   });
   app.addHook('onSend', async (req, reply) => {
     reply.header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer')
-      .header('content-security-policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'");
+      .header('content-security-policy', "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'");
   });
 
   app.get('/saude', async () => { await db.pool.query('select 1'); return { ok: true }; });
@@ -91,6 +93,28 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, meta
     api.get('/conversas/:id', { schema: { params } }, (req) => inbox.open(req.user.tenantId, req.params.id));
     api.post('/conversas/:id/responder', { schema: { params, body: body({ text: str(4000, 1) }) } },
       (req) => inbox.reply(req.user.tenantId, req.params.id, req.body.text));
+    // O arquivo vem puro no corpo; legenda e nome vão codificados no cabeçalho.
+    api.register(async (up) => {
+      up.removeAllContentTypeParsers();
+      up.addContentTypeParser('*', (req, stream, done) => done(null, stream));
+      up.post('/conversas/:id/midia', { schema: { params }, bodyLimit: MAX }, async (req) => {
+        const t = req.user.tenantId;
+        const text = (key) => { try { return decodeURIComponent(req.headers[key] ?? ''); } catch { return ''; } };
+        const { conversation: c } = await inbox.open(t, req.params.id);
+        if (c.kind !== 'whatsapp') throw new Refused('Por enquanto, arquivos só vão pelo WhatsApp');
+        if (!c.is_lead) throw new Refused('Marque o contato como lead para responder pelo CRM');
+        if (!req.body) throw new Refused('Escolha um arquivo');
+        const file = await media.fromUser(t, req.body, req.headers['content-type'], text('x-nome'));
+        return inbox.reply(t, req.params.id, file.kind === 'audio' ? '' : text('x-legenda').slice(0, 1000), 'usuaria', file);
+      });
+    });
+    api.get('/midias/:id', { schema: { params } }, async (req, reply) => {
+      const m = await inbox.media(req.user.tenantId, req.params.id);
+      const inline = !m.file.endsWith('.bin');
+      reply.header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(m.name || m.file)}`)
+        .header('cache-control', 'private, max-age=86400');
+      return reply.sendFile(m.file, path.dirname(media.path(req.user.tenantId, m.file)), { cacheControl: false });
+    });
     api.post('/conversas/:id/situacao', { schema: { params, body: body({ status }) } },
       (req) => inbox.setStatus(req.user.tenantId, req.params.id, req.body.status));
     api.post('/conversas/:id/lead', { schema: { params, body: body({ lead: { type: 'boolean' } }) } },

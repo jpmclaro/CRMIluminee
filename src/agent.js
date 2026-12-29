@@ -58,7 +58,7 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
       return (await inbox.list(t, { waiting: true })).map((c) => ({ nome: c.name, canal: c.kind, desde: c.last_inbound_at, responder_ate: c.window.until, mensagem: c.preview }));
     if (name === 'ler_conversa') {
       const { conversation, messages } = await inbox.open(t, (await find(t, args.nome)).id);
-      return { situacao: conversation.status, mensagens: messages.slice(-15).map((m) => ({ de: m.author, texto: m.body })) };
+      return { situacao: conversation.status, mensagens: messages.slice(-15).map((m) => ({ de: m.author, texto: m.body || `[${m.media?.kind ?? 'vazia'}]` })) };
     }
     if (name === 'mudar_situacao') {
       if (!STATUS.includes(args.situacao)) throw new Refused(`Situação inválida. Use: ${STATUS.join(', ')}`);
