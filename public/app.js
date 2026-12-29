@@ -46,7 +46,7 @@ function frame(title, main, extra, back) {
   const tab = (id, label) => h('button', { 'aria-current': view === id ? 'page' : 'false', onclick: () => go(id) }, label);
   root.replaceChildren(
     h('header', {}, back && h('button', { 'aria-label': 'Voltar', onclick: () => go('inbox') }, '←'), h('h1', {}, title),
-      !back && h('button', { onclick: attempt(async () => { await api('/sair', {}); chat = []; loginView(); }) }, 'Sair')),
+      !back && h('button', { onclick: () => go('account') }, 'Conta')),
     main, ...(extra ? [extra] : []), h('nav', {}, tab('inbox', 'Conversas'), tab('agent', 'Assistente'), tab('channels', 'Canais')));
 }
 function go(v, id = null) { view = v; current = id; drawn = ''; draw().catch((e) => toast(e.message)); }
@@ -101,6 +101,25 @@ async function draw() {
         : h('p', {}, h('button', { onclick: attempt(async () => { if (state === 'conectado' && !confirm('Desconectar o WhatsApp do CRM?')) return; await api(`/canais/${ch.id}/desconectar`, {}); await draw(); }) }, state === 'conectado' ? 'Desconectar' : 'Cancelar')),
       h('h2', {}, 'Instagram'), h('p', {}, ig ? `Conectado: @${ig.name}` : 'Ainda não conectado. A primeira conexão é feita na instalação.')));
   } else if (view === 'agent') agentView();
+  else if (view === 'account') await accountView();
+}
+
+async function accountView() {
+  const me = await api('/eu');
+  if (view !== 'account') return;
+  const field = (id, autocomplete) => h('input', { id, type: 'password', autocomplete, required: true, minLength: id === 'atual' ? 1 : 10 });
+  const current = field('atual', 'current-password'), next = field('nova', 'new-password'), again = field('repetir', 'new-password');
+  frame('Conta', h('main', {}, h('p', {}, `${me.name} · ${me.tenant}`),
+    h('form', { className: 'stack', onsubmit: attempt(async () => {
+      if (next.value !== again.value) throw new Error('As duas senhas novas estão diferentes');
+      await api('/senha', { current: current.value, next: next.value });
+      go('inbox');
+      toast('Senha trocada. Os outros aparelhos precisam entrar de novo.');
+    }) }, h('h2', {}, 'Trocar senha'), h('label', { htmlFor: 'atual' }, 'Senha atual'), current,
+      h('label', { htmlFor: 'nova' }, 'Nova senha (mínimo 10 caracteres)'), next,
+      h('label', { htmlFor: 'repetir' }, 'Repita a nova senha'), again,
+      h('button', { className: 'pri' }, 'Trocar senha')),
+    h('p', {}, h('button', { onclick: attempt(async () => { await api('/sair', {}); chat = []; loginView(); }) }, 'Sair do CRM'))), null, true);
 }
 
 function agentView() {

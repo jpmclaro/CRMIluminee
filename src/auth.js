@@ -35,6 +35,16 @@ export async function userFor(db, token) {
   return u ?? null;
 }
 
+// Troca a senha e encerra os outros aparelhos. Devolve false se a senha atual estiver errada.
+export async function changePassword(db, userId, token, current, next) {
+  const { rows: [u] } = await db.pool.query('select password_hash from users where id = $1', [userId]);
+  if (!(await verify(current, u.password_hash))) return false;
+  await db.pool.query(
+    `with u as (update users set password_hash = $2 where id = $1)
+     delete from sessions where user_id = $1 and token_hash <> $3`, [userId, await hashPassword(next), sha(token)]);
+  return true;
+}
+
 export const logout = (db, token) => db.pool.query('delete from sessions where token_hash = $1', [sha(token)]);
 
 export async function createTenant(client, { tenant, name, email, password }) {

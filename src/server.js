@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import fstatic from '@fastify/static';
 import { fileURLToPath } from 'node:url';
-import { login, logout, userFor } from './auth.js';
+import { changePassword, login, logout, userFor } from './auth.js';
 import { Refused } from './inbox.js';
 import { validSignature } from './channels/instagram.js';
 
@@ -48,13 +48,17 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, meta
 
   // Limite por e-mail: atrás do túnel, todos chegam com o mesmo IP.
   const attempts = new Map();
-  app.post('/api/entrar', { schema: { body: body({ email: str(200, 3), password: str(200, 1) }) } }, async (req, reply) => {
-    const key = req.body.email.trim().toLowerCase();
+  const blocked = (key) => {
     const now = Date.now();
     for (const [k, v] of attempts) if (v.until < now) attempts.delete(k);
     const a = attempts.get(key) ?? { n: 0, until: now + 15 * 60e3 };
-    if (a.n >= 8) return reply.code(429).send({ error: 'Muitas tentativas. Espere 15 minutos.' });
+    if (a.n >= 8) return true;
     attempts.set(key, { ...a, n: a.n + 1 });
+    return false;
+  };
+  app.post('/api/entrar', { schema: { body: body({ email: str(200, 3), password: str(200, 1) }) } }, async (req, reply) => {
+    const key = req.body.email.trim().toLowerCase();
+    if (blocked(key)) return reply.code(429).send({ error: 'Muitas tentativas. Espere 15 minutos.' });
     const s = await login(db, key, req.body.password);
     if (!s) return reply.code(401).send({ error: 'E-mail ou senha incorretos' });
     attempts.delete(key);
@@ -70,6 +74,14 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, meta
     api.post('/sair', async (req, reply) => {
       await logout(db, req.cookies.sessao);
       reply.clearCookie('sessao', { path: '/' });
+      return { ok: true };
+    });
+    api.post('/senha', { schema: { body: body({ current: str(200, 1), next: str(200, 1) }) } }, async (req, reply) => {
+      const key = `senha:${req.user.id}`;
+      if (blocked(key)) return reply.code(429).send({ error: 'Muitas tentativas. Espere 15 minutos.' });
+      if (req.body.next.length < 10) throw new Refused('A nova senha precisa ter pelo menos 10 caracteres');
+      if (!(await changePassword(db, req.user.id, req.cookies.sessao, req.body.current, req.body.next))) throw new Refused('A senha atual está incorreta');
+      attempts.delete(key);
       return { ok: true };
     });
     api.get('/eu', async (req) => ({ name: req.user.name, tenant: req.user.tenant }));

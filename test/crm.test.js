@@ -139,3 +139,20 @@ test('resposta dada pelo celular tira da fila, mas não cria lead', async () => 
   assert.equal(conversation.status, 'em_conversa');
   assert.equal(messages.at(-1).author, 'usuaria');
 });
+
+test('trocar a senha exige a atual e encerra os outros aparelhos', async () => {
+  const app = await createServer({ db, inbox, agent: createAgent(db, inbox) });
+  const post = (url, payload, sessao) => app.inject({ method: 'POST', url, payload, cookies: sessao ? { sessao } : {} });
+  const enter = (password) => post('/api/entrar', { email: 'b@exemplo.test', password });
+  const [one, two] = [(await enter('senha-de-teste')).cookies[0].value, (await enter('senha-de-teste')).cookies[0].value];
+  const eu = async (sessao) => (await app.inject({ url: '/api/eu', cookies: { sessao } })).statusCode;
+  assert.equal((await post('/api/senha', { current: 'errada', next: 'outra-senha-boa' }, one)).statusCode, 409);
+  assert.equal((await post('/api/senha', { current: 'senha-de-teste', next: 'curta' }, one)).statusCode, 409);
+  assert.equal(await eu(two), 200);
+  assert.equal((await post('/api/senha', { current: 'senha-de-teste', next: 'outra-senha-boa' }, one)).statusCode, 200);
+  assert.equal(await eu(one), 200);
+  assert.equal(await eu(two), 401);
+  assert.equal((await enter('senha-de-teste')).statusCode, 401);
+  assert.equal((await enter('outra-senha-boa')).statusCode, 200);
+  await app.close();
+});

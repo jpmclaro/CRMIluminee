@@ -15,6 +15,14 @@ Para usar a LLM local, ligue o servidor do LM Studio, preencha `LLM_LOCAL_MODEL`
 
 O WhatsApp se conecta na aba Canais. Toda pessoa que escrever para esse número vira lead, inclusive contatos pessoais.
 
+## Atualizar
+
+`git pull` e depois `docker compose up -d --build`. O banco se atualiza sozinho e os dados ficam.
+
+## Senhas
+
+Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run --rm app npm run redefinir-senha -- email@exemplo.com`
+
 ## Instagram
 
 Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM acessível por HTTPS.

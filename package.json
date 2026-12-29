@@ -10,6 +10,7 @@
     "start": "node src/main.js",
     "migrar": "node scripts/migrar.js",
     "criar-empresa": "node scripts/criar-empresa.js",
+    "redefinir-senha": "node scripts/redefinir-senha.js",
     "conectar-instagram": "node scripts/conectar-instagram.js",
     "demo": "node scripts/demo.js",
     "test": "node --test --test-concurrency=1 test/*.test.js"
