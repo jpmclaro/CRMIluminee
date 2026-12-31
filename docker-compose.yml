@@ -29,7 +29,6 @@ services:
       INSTAGRAM_VERIFY_TOKEN: ${INSTAGRAM_VERIFY_TOKEN:-}
       LLM_LOCAL_URL: ${LLM_LOCAL_URL:-}
       LLM_LOCAL_MODEL: ${LLM_LOCAL_MODEL:-}
-      LLM_NUVEM_URL: ${LLM_NUVEM_URL:-}
       LLM_NUVEM_MODEL: ${LLM_NUVEM_MODEL:-}
       LLM_NUVEM_KEY: ${LLM_NUVEM_KEY:-}
     extra_hosts: ["host.docker.internal:host-gateway"]

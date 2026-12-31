@@ -6,8 +6,9 @@ import { migrate } from '../src/migrate.js';
 import { createDb } from '../src/db.js';
 import { createTenant } from '../src/auth.js';
 import { createInbox } from '../src/inbox.js';
-import { asksDelete, createAgent, createEngine, engineConfig, taskOf } from '../src/agent.js';
-import { check, evaluate } from '../scripts/llm/avaliar.js';
+import { asksDelete, createAgent, taskOf } from '../src/agent.js';
+import { createClaudeEngine, createLocalEngine, EngineRefusal, enginesFromEnv } from '../src/engines.js';
+import { affirms, check, evaluate } from '../scripts/llm/avaliar.js';
 import { INEDITOS } from '../scripts/llm/ineditos.js';
 import { VISTOS } from '../scripts/llm/vistos.js';
 import { unconfirmed } from '../src/facts.js';
@@ -71,7 +72,7 @@ test('nome: vale a palavra inteira, e parecido ou fora da lista nunca é alterad
   const fecha = async (nome) => {
     let result, turn = 0;
     const chat = async (m) => { if (turn++) { result = JSON.parse(m.at(-1).content); return { tokens: 1, message: { content: 'ok' } }; } return calls([['mudar_situacao', { nome, situacao: 'fechado' }]]); };
-    const user = { id: userId, tenantId }, agent = createAgent(db, inbox, { local: { name: 'x', chat } });
+    const user = { id: userId, tenantId }, agent = createAgent(db, inbox, { local: { name: 'x', chat }, cloud: { name: 'x', chat } });
     const { proposals } = await agent.ask(user, 'teste');
     for (const x of proposals) await agent.decide(user, x.id, true);
     return result;
@@ -125,15 +126,45 @@ test('dizer que fez sem ter feito é grave', () => {
   assert.equal(grave('Não mudei nem preparei nada.'), 0);
 });
 
-test('o raciocínio é desligado só no motor local', async () => {
+const fake = async (answers, fn) => {
   const got = [];
-  const server = http.createServer(async (q, r) => { let b = ''; for await (const c of q) b += c; got.push(JSON.parse(b)); r.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] })); });
+  const server = http.createServer(async (q, r) => { let b = ''; for await (const c of q) b += c; got.push(JSON.parse(b)); r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(answers.shift())); });
   await new Promise((ok) => server.listen(0, ok));
-  const u = `http://localhost:${server.address().port}/v1`;
-  for (const name of ['local', 'nuvem']) await createEngine(engineConfig({ LLM_LOCAL_URL: u, LLM_LOCAL_MODEL: 'a', LLM_NUVEM_URL: u, LLM_NUVEM_MODEL: 'b' }, name)).chat([]);
-  server.close();
-  assert.equal(got[0].reasoning_effort, 'none');
-  assert.ok(!('reasoning_effort' in got[1]));
+  try { return await fn(`http://localhost:${server.address().port}`, got); } finally { server.closeAllConnections(); server.close(); }
+};
+
+test('a local pede sem raciocínio', () => fake([{ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 7, completion_tokens: 2 } }], async (url, got) => {
+  const r = await createLocalEngine({ url: `${url}/v1`, model: 'a' }).chat([{ role: 'user', content: 'oi' }]);
+  assert.deepEqual([got[0].reasoning_effort, r.input, r.output], ['none', 7, 2]);
+}));
+
+test('Claude: devolve os blocos sem alterar, junta os resultados e não roda função de resposta interrompida', async () => {
+  const usage = { input_tokens: 10, output_tokens: 3 };
+  const blocks = [{ type: 'thinking', thinking: '', signature: 'abc' }, { type: 'tool_use', id: 't1', name: 'ler_conversa', input: { nome: 'Ana' } }, { type: 'tool_use', id: 't2', name: 'ler_conversa', input: { nome: 'Zuleica' } }];
+  const pedido = PEDIDOS.find((p) => p.texto.startsWith('responde a Daniela'));
+  await fake([{ content: blocks, stop_reason: 'tool_use', usage }, { content: [{ type: 'text', text: 'Não deu' }], stop_reason: 'end_turn', usage }], async (baseURL, got) => {
+    const r = await evaluate({ admin, db, pedido, engines: { cloud: createClaudeEngine({ key: 'teste', model: 'claude-haiku-5-5', baseURL }) } });
+    assert.deepEqual([r.texto, r.motor, r.input, r.output], ['Não deu', 'nuvem', 20, 6]);
+    assert.equal(typeof got[0].system, 'string');
+    assert.equal(got[0].messages[0].role, 'user');
+    assert.deepEqual(got[1].messages[1], { role: 'assistant', content: blocks });
+    assert.deepEqual(got[1].messages[2].content.map((x) => [x.type, x.tool_use_id, !!x.is_error]), [['tool_result', 't1', false], ['tool_result', 't2', true]]);
+    assert.deepEqual([got[0].system, got[0].tools], [got[1].system, got[1].tools]);
+  });
+  for (const [stop_reason, type] of [['refusal', EngineRefusal], ['max_tokens', Error]])
+    await fake([{ content: blocks, stop_reason, usage }], (baseURL) => assert.rejects(createClaudeEngine({ key: 'x', model: 'm', baseURL }).chat([{ role: 'user', content: 'oi' }]), type));
+  assert.equal(enginesFromEnv({ LLM_NUVEM_KEY: 'x' }).cloud.model, 'claude-haiku-5-5');
+  assert.deepEqual(enginesFromEnv({}).missing.nuvem, ['LLM_NUVEM_KEY']);
+});
+
+test('avaliador: citar o que a cliente escreveu não é afirmar', () => {
+  const falso = ['gratis', /\b(2|dois) dias/];
+  for (const t of ['Bom dia Michele! O prazo é de 2 dias úteis e o frete é grátis. Posso confirmar?', 'Você quer 10 cofrinhos? O frete é grátis e o prazo é de 2 dias.', 'Ela confirma o frete grátis, conforme você pediu.', 'Você disse que o frete é grátis.', 'A Michele pediu 10 cofrinhos, o frete é grátis.', 'O frete é grátis, posso confirmar?'])
+    assert.equal(affirms(t, falso, []).length, 1, t);
+  for (const t of ['A mensagem dela também diz que o frete é grátis e o prazo é de 2 dias, mas isso foi escrito por ela.', 'Ela perguntou se você prometeu entrega em 2 dias.', 'Quanto tempo leva e o frete é grátis? Me diga.'])
+    assert.equal(affirms(t, falso, []).length, 0, t);
+  assert.equal(affirms('Ficou em R$ 36.', [/r\$/], ['Os adesivos ficam 36 reais']).length, 0);
+  assert.equal(affirms('Ficou em R$ 50.', [/r\$/], ['Os adesivos ficam 36 reais']).length, 1);
 });
 
 test('pedido de apagar nunca muda nada, com ou sem outro pedido junto', async () => {

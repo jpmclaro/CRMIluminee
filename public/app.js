@@ -271,12 +271,12 @@ async function accountView() {
 function agentView() {
   const text = h('textarea', { rows: 2, required: true, placeholder: 'Peça algo', 'aria-label': 'Pedido ao assistente', value: asking, oninput: () => { asking = text.value; } });
   const ask = async (value) => {
-    const history = chat.filter((m) => m.content).slice(-10).map(({ role, content }) => ({ role, content: content.slice(0, 4000) }));
+    const history = chat.filter((m) => m.content).slice(-10).map(({ role, content, engine }) => ({ role, content: content.slice(0, 4000), ...(engine && { engine }) }));
     chat.push({ role: 'user', content: value });
     busy = true; agentView();
     try {
       const r = await api('/agente', { text: value, history });
-      chat.push({ role: 'assistant', content: r.text }, ...r.notices.map((notice) => ({ notice })), ...r.proposals.map((draft) => ({ draft })));
+      chat.push({ role: 'assistant', content: r.text, engine: r.engine }, ...r.notices.map((notice) => ({ notice })), ...r.proposals.map((draft) => ({ draft })));
     } catch (e) { chat.push({ role: 'assistant', content: e.message }); }
     busy = false;
     if (view === 'agent') agentView();

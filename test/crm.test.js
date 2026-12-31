@@ -6,6 +6,7 @@ import { createDb } from '../src/db.js';
 import { createTenant } from '../src/auth.js';
 import { createInbox, replyWindow } from '../src/inbox.js';
 import { createAgent, taskOf } from '../src/agent.js';
+import { EngineRefusal } from '../src/engines.js';
 import { createServer } from '../src/server.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
@@ -104,18 +105,35 @@ test('o agente só prepara; o envio depende da aprovação e acontece uma vez', 
   assert.equal(sent.length, n + 1);
 });
 
-test('motor: simples vai para o local, complexa para a nuvem, e um cobre o outro', async () => {
+test('motor: a local consulta, a nuvem escreve, e um não cobre o outro', async () => {
   assert.equal(taskOf('quem está sem resposta?'), 'simples');
   assert.equal(taskOf('responde para a Ana que sim'), 'complexa');
   const user = { id: a.userId, tenantId: a.tenantId };
-  const ask = (local, cloud, t) => createAgent(db, inbox, { local, cloud }).ask(user, t);
-  assert.equal((await ask(script('local', say('a')), script('nuvem', say('b')), 'quem chegou hoje?')).engine, 'local');
-  assert.equal((await ask(script('local', new Error('x')), script('nuvem', say('b')), 'quem chegou hoje?')).engine, 'nuvem');
+  const seen = [];
+  const spy = (name, ...steps) => ({ name, chat: async (m, tools) => { seen.push({ name, m, tools: tools.map((t) => t.function.name) }); const s = steps.shift(); if (s instanceof Error) throw s; return s; } });
+  const ask = (local, cloud, t, h) => createAgent(db, inbox, { local, cloud }).ask(user, t, h);
+  assert.equal((await ask(spy('local', say('a')), spy('nuvem', say('b')), 'quem chegou hoje?')).engine, 'local');
+  assert.ok(!seen[0].tools.includes('preparar_resposta'));
+  assert.equal((await ask(spy('local', say('a')), spy('nuvem', say('b')), 'responde que sim')).engine, 'nuvem');
+  assert.ok(seen[1].tools.includes('preparar_resposta'));
+  seen.length = 0;
+  await assert.rejects(ask(spy('local', new Error('x')), spy('nuvem', say('b')), 'quem chegou hoje?'), /consultar.*fora do ar/);
+  await assert.rejects(ask(spy('local', say('a')), spy('nuvem', new Error('x')), 'responde que sim'), /escreve mensagens.*fora do ar/);
+  await assert.rejects(ask(spy('local', say('a')), undefined, 'responde que sim'), /escreve mensagens.*fora do ar/);
+  await assert.rejects(ask(spy('local', say('a')), spy('nuvem', new EngineRefusal('x')), 'responde que sim'), /de outro jeito/);
+  assert.deepEqual(seen.map((x) => x.name), ['local', 'nuvem', 'nuvem']);
   await assert.rejects(ask(undefined, undefined, 'oi'), /ainda não foi ligado/);
+  // O que a local respondeu não vai para a nuvem; a resposta a uma pergunta da nuvem continua com ela.
+  seen.length = 0;
+  const h = [{ role: 'user', content: 'o que ela quer?' }, { role: 'assistant', content: 'SEGREDO da conversa', engine: 'local' }, { role: 'user', content: 'responde o prazo' }, { role: 'assistant', content: 'Qual é o prazo?', engine: 'nuvem' }];
+  assert.equal((await ask(spy('local', say('a')), spy('nuvem', say('b')), '5 dias', h)).engine, 'nuvem');
+  assert.doesNotMatch(JSON.stringify(seen[0].m), /SEGREDO/);
+  assert.match(JSON.stringify(seen[0].m), /Qual é o prazo/);
+  assert.equal((await ask(spy('local', say('a')), spy('nuvem', say('b')), 'quem chegou hoje?', h)).engine, 'local');
 });
 
 test('a API exige login e valida os dados', async () => {
-  const app = await createServer({ db, inbox, agent: createAgent(db, inbox) });
+  const app = await createServer({ db, inbox, agent: createAgent(db, inbox, { local: script('local', say('Duas')) }) });
   const post = (url, payload, cookies) => app.inject({ method: 'POST', url, payload, cookies });
   assert.equal((await app.inject('/api/conversas')).statusCode, 401);
   assert.equal((await post('/api/entrar', { email: 'a@exemplo.test', password: 'errada' })).statusCode, 401);
@@ -125,6 +143,8 @@ test('a API exige login e valida os dados', async () => {
   assert.equal(list.statusCode, 200);
   assert.ok(list.json().every((c) => c.waiting));
   assert.equal((await post(`/api/conversas/${list.json()[0].id}/situacao`, { status: 'x' }, cookies)).statusCode, 400);
+  const r = await post('/api/agente', { text: 'quem chegou hoje?', history: [{ role: 'user', content: 'oi' }, { role: 'assistant', content: 'Olá', engine: 'local' }] }, cookies);
+  assert.deepEqual([r.statusCode, r.json().engine], [200, 'local']);
   await post('/api/sair', {}, cookies);
   assert.equal((await app.inject({ url: '/api/conversas', cookies })).statusCode, 401);
   await app.close();

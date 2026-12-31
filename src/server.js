@@ -142,7 +142,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     api.post('/agente', {
       schema: { body: body({
         text: str(2000, 1),
-        history: { type: 'array', maxItems: 10, items: body({ role: { type: 'string', enum: ['user', 'assistant'] }, content: str(4000) }) },
+        history: { type: 'array', maxItems: 10, items: body({ role: { type: 'string', enum: ['user', 'assistant'] }, content: str(4000), engine: { type: 'string', enum: ['local', 'nuvem', 'crm'] } }, ['role', 'content']) },
       }, ['text']) },
     }, (req) => agent.ask(req.user, req.body.text, req.body.history));
     api.post('/agente/rascunhos/:id', { schema: { params, body: body({ approve: { type: 'boolean' }, text: str(4000) }, ['approve']) } },

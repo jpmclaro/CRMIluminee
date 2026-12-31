@@ -6,7 +6,8 @@ import { createWhatsapp } from './channels/whatsapp-qr.js';
 import { createInstagram } from './channels/instagram.js';
 import { createMedia } from './media.js';
 import { createInbox } from './inbox.js';
-import { createAgent, createEngine, engineConfig } from './agent.js';
+import { createAgent } from './agent.js';
+import { enginesFromEnv } from './engines.js';
 import { createServer } from './server.js';
 
 const env = process.env;
@@ -18,8 +19,7 @@ const whatsapp = createWhatsapp({
 const instagram = createInstagram({ db, receive: (...a) => inbox.receive(...a) });
 const inbox = createInbox(db, createAdapters({ whatsapp_qr: whatsapp, instagram }));
 const meta = { appSecret: env.INSTAGRAM_APP_SECRET, verifyToken: env.INSTAGRAM_VERIFY_TOKEN };
-const engine = (name) => { const c = engineConfig(env, name); return c.url && createEngine(c); };
-const agent = createAgent(db, inbox, { local: engine('local'), cloud: engine('nuvem') });
+const agent = createAgent(db, inbox, enginesFromEnv(env));
 const app = await createServer({ db, inbox, agent, whatsapp, instagram, media, meta, secureUrl: /^https:\/\//.test(env.ENDERECO_SEGURO ?? '') ? env.ENDERECO_SEGURO : undefined, secure: env.HTTPS === '1' });
 await app.listen({ host: '0.0.0.0', port: Number(env.PORT ?? 3210) });
 console.log('CRM no ar');

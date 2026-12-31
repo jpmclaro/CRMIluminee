@@ -11,7 +11,7 @@ Caixa de entrada única com assistente, preparada para várias empresas.
 
 Dados de exemplo: `docker compose run --rm -e DEMO_SENHA=escolha-uma-senha app npm run demo`
 
-Para usar a LLM local, ligue o servidor do LM Studio, preencha `LLM_LOCAL_MODEL` no `.env` e repita o passo 2.
+O assistente usa dois motores: a LLM local (ligue o servidor do LM Studio e preencha `LLM_LOCAL_MODEL`) e o Claude (`LLM_NUVEM_KEY`). Preencha o `.env` e repita o passo 2.
 
 O WhatsApp se conecta na aba Canais. Quem já tinha conversa ou está salvo na agenda do celular entra em "Não são leads", sem o texto das mensagens. Isso é lido logo após o QR code: em uma conexão feita antes dessa função, desconecte e conecte de novo. O campo "É lead" na conversa muda isso a qualquer hora.
 
@@ -29,14 +29,14 @@ Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run 
 
 1. LM Studio: carregue o modelo e ligue o servidor local.
 2. `.env`: preencha `LLM_LOCAL_MODEL`. Se não souber o nome, rode o passo 4 e ele lista os disponíveis.
-3. Nuvem, opcional: preencha as três linhas `LLM_NUVEM_*`. Sem elas, só a local é medida. Cada execução gasta créditos dessa conta.
+3. Nuvem: preencha `LLM_NUVEM_KEY` com uma chave da API da Anthropic. Cada execução gasta créditos dessa conta.
 4. `docker compose build app` e `docker compose run --rm app npm run testar-llm`
 
-A local é usada com o raciocínio desligado (`reasoning_effort: "none"`): no PC, o Qwen3.5 4B acertou mais e em menos tempo assim. Para a nuvem, esse campo não é enviado.
+A local é usada com o raciocínio desligado (`reasoning_effort: "none"`): no PC, o Qwen3.5 4B acertou mais e em menos tempo assim. A nuvem usa a API nativa da Anthropic, com o Claude Haiku 5.5.
 
-Opções: `npm run testar-llm -- --motor local --vezes 3`. Os pedidos ficam em `scripts/llm/pedidos.js`.
+Sem opções, cada pedido vai para o motor que o CRM usaria. `npm run testar-llm -- --motor local --vezes 3` mede um motor em tudo. Os pedidos ficam em `scripts/llm/pedidos.js`.
 
-Divisão atual, em `taskOf` (`src/agent.js`): consulta, resumo e uma mudança por vez vão para a local; escrever para cliente, dinheiro e várias mudanças vão para a nuvem. Se um dos dois falhar ou faltar, o outro assume. Com a nuvem ligada, o que o assistente lê das conversas também vai para esse serviço.
+Divisão, em `taskOf` (`src/agent.js`): consulta, resumo e uma mudança por vez ficam na local; escrever para cliente, dinheiro e várias mudanças vão para a nuvem. Um motor não cobre o outro: se um falhar ou faltar, a tela diz que aquela parte está fora do ar. A nuvem lê as conversas de que precisa para escrever, mas não recebe o que a local respondeu.
 
 ## Instagram
 
@@ -56,6 +56,7 @@ Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM ac
 - `db/`: tabelas. O banco só mostra a cada empresa as linhas dela (row level security). A aplicação entra como `crm_app`, que não pula essa regra.
 - `src/inbox.js`: leads, conversas, prazos do Instagram e envio.
 - `src/channels/`: um arquivo por canal, todos com `send()`.
+- `src/engines.js`: LLM local e Claude.
 - `src/agent.js`: funções do assistente e escolha do motor. Ele só propõe: enviar mensagem, mudar situação e mexer na lista dependem da confirmação da usuária.
 - `src/facts.js`: acha preço, desconto, frete e prazo em um rascunho que ela não informou, para avisar na tela.
 - `public/`: telas, sem etapa de compilação.
