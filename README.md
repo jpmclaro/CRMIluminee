@@ -32,6 +32,8 @@ Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run 
 3. Nuvem, opcional: preencha as três linhas `LLM_NUVEM_*`. Sem elas, só a local é medida. Cada execução gasta créditos dessa conta.
 4. `docker compose build app` e `docker compose run --rm app npm run testar-llm`
 
+A local é usada com o raciocínio desligado (`reasoning_effort: "none"`): no PC, o Qwen3.5 4B acertou mais e em menos tempo assim. Para a nuvem, esse campo não é enviado.
+
 Opções: `npm run testar-llm -- --motor local --vezes 3`. Os pedidos ficam em `scripts/llm/pedidos.js`.
 
 Divisão atual, em `taskOf` (`src/agent.js`): consulta, resumo e uma mudança por vez vão para a local; escrever para cliente, dinheiro e várias mudanças vão para a nuvem. Se um dos dois falhar ou faltar, o outro assume. Com a nuvem ligada, o que o assistente lê das conversas também vai para esse serviço.

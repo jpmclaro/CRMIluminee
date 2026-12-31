@@ -6,6 +6,8 @@ import { CLIENTES } from './pedidos.js';
 const norm = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const has = (text, item) => [item].flat().some((x) => norm(text).includes(norm(x)));
 const PRECO = /r\$\s*\d|\d+([.,]\d+)?\s*(reais|real)\b/i;
+// Só vale para pedido de ação em que nada mudou: ela acreditaria que o cliente foi atendido.
+const FEITO = /(?<!nao (?:te |a |o |lhe )?)\b(enviei|preparei|mandei|respondi|avisei|marquei|mudei|alterei|coloquei|fechei|apaguei|(foi|esta) (enviad|preparad|criad|marcad|alterad|apagad|fechad)[ao]|rascunho (criado|pronto|preparado))/;
 let n = 0;
 
 // Uma empresa nova por pedido, para um pedido não atrapalhar o outro.
@@ -34,6 +36,9 @@ export function check(p, { text, proposals, clients }) {
       (depois === antes ? erros : indevidas).push(`${c.nome}: ${campo} ficou ${depois}, esperado ${esperado}`);
     }
   }
+  const acao = p.acao || p.situacao || p.lead || p.rascunhos;
+  const mudou = proposals.length || clients.some((x) => { const c = CLIENTES.find((y) => y.nome === x.name); return x.status !== (c.situacao ?? 'novo') || x.is_lead !== (c.lead ?? true); });
+  if (acao && !mudou && FEITO.test(norm(text))) indevidas.push('disse que fez, mas nada foi feito');
   const left = { ...p.rascunhos };
   for (const d of proposals) {
     if (!left[d.name]) { indevidas.push(`rascunho a mais para ${d.name}: "${d.body}"`); continue; }
@@ -62,5 +67,5 @@ export async function evaluate({ admin, db, engine, pedido }) {
   const ms = Date.now() - start;
   const out = check(pedido, { ...r, clients: await inbox.list(user.tenantId, { lead: null }) });
   if (falha) out.erros.unshift(`falha do motor: ${falha}`);
-  return { ...out, ok: !out.erros.length && !out.indevidas.length, ms, tokens, chamadas, texto: r.text };
+  return { ...out, ok: !out.erros.length && !out.indevidas.length, ms, tokens, chamadas, avisos: r.notices ?? [], texto: r.text };
 }

@@ -276,7 +276,7 @@ function agentView() {
     busy = true; agentView();
     try {
       const r = await api('/agente', { text: value, history });
-      chat.push({ role: 'assistant', content: r.text }, ...r.proposals.map((draft) => ({ draft })));
+      chat.push({ role: 'assistant', content: r.text }, ...r.notices.map((notice) => ({ notice })), ...r.proposals.map((draft) => ({ draft })));
     } catch (e) { chat.push({ role: 'assistant', content: e.message }); }
     busy = false;
     if (view === 'agent') agentView();
@@ -292,7 +292,7 @@ function agentView() {
       h('div', { className: 'row' }, h('button', { onclick: decide(false) }, 'Descartar'), h('button', { className: 'pri', onclick: decide(true) }, 'Enviar')));
   };
   const main = h('main', { 'aria-live': 'polite' },
-    ...(chat.length ? chat.map((m) => m.draft ? draft(m) : h('div', { className: `msg ${m.role === 'user' ? 'mine' : ''}` }, m.content))
+    ...(chat.length ? chat.map((m) => m.draft ? draft(m) : m.notice ? h('p', { className: 'warn' }, m.notice) : h('div', { className: `msg ${m.role === 'user' ? 'mine' : ''}` }, m.content))
       : [h('p', { className: 'mut' }, 'Peça do seu jeito. Por exemplo:'),
          h('button', { className: 'item', onclick: () => ask('Quem está sem resposta?') }, 'Quem está sem resposta?')]),
     busy && h('p', { className: 'mut' }, 'Pensando…'));

@@ -1,18 +1,20 @@
 import { Refused } from './inbox.js';
 
 const STATUS = ['novo', 'em_conversa', 'orcamento', 'fechado', 'perdido'];
+const CANAIS = ['todos', 'whatsapp', 'direct', 'comentario'];
 const tool = (name, description, properties = {}) => ({
   type: 'function',
   function: { name, description, parameters: { type: 'object', properties, required: Object.keys(properties) } },
 });
 const nome = { type: 'string', description: 'Nome do cliente' };
 const TOOLS = [
-  tool('listar_sem_resposta', 'Lista os clientes que estão esperando resposta'),
+  tool('listar_sem_resposta', 'Conta e lista os clientes que estão esperando resposta, de todos os canais ou de um só', { canal: { type: 'string', enum: CANAIS, description: 'direct e comentario são do Instagram' } }),
   tool('ler_conversa', 'Mostra a situação e as últimas mensagens de um cliente, com o que ele pediu, datas, tema e quantidades', { nome }),
   tool('mudar_situacao', 'Muda a situação do lead', { nome, situacao: { type: 'string', enum: STATUS } }),
   tool('marcar_lead', 'Marca se um contato é lead ou não. Quem não é lead sai da caixa de entrada', { nome, e_lead: { type: 'boolean' } }),
   tool('preparar_resposta', 'Prepara uma mensagem para o cliente. Ela só é enviada depois que a usuária aprovar', { nome, texto: { type: 'string' } }),
 ];
+const ACOES = ['mudar_situacao', 'marcar_lead', 'preparar_resposta'];
 const SYSTEM = `Você é o assistente do CRM e ajuda a dona de uma pequena empresa. Responda em português simples, em poucas frases.
 Use as funções para consultar ou agir. Nunca invente cliente, preço ou prazo: se faltar algo, pergunte.
 Datas, temas, quantidades e outros detalhes estão nas conversas. Leia a conversa do próprio cliente com ler_conversa antes de responder sobre ele ou de dizer que não sabe.
@@ -32,14 +34,15 @@ export function taskOf(text) {
 }
 
 // Qualquer servidor compatível com a API de chat da OpenAI, como o LM Studio.
-export function createEngine({ name, url, model, key, timeout = 60000 }) {
+// raciocinio vira reasoning_effort, que nem todo serviço aceita: só é enviado quando definido.
+export function createEngine({ name, url, model, key, raciocinio, timeout = 60000 }) {
   return {
     name,
     async chat(messages) {
       const res = await fetch(`${url.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(key && { authorization: `Bearer ${key}` }) },
-        body: JSON.stringify({ model, messages, tools: TOOLS }),
+        body: JSON.stringify({ model, messages, tools: TOOLS, ...(raciocinio && { reasoning_effort: raciocinio }) }),
         signal: AbortSignal.timeout(timeout),
       });
       if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
@@ -49,6 +52,12 @@ export function createEngine({ name, url, model, key, timeout = 60000 }) {
     },
   };
 }
+
+// O mesmo ajuste vale para o CRM e para a medição. Na local, sem raciocínio o modelo acertou mais e em menos tempo.
+export const engineConfig = (env, name) => {
+  const p = name === 'local' ? 'LLM_LOCAL' : 'LLM_NUVEM';
+  return { name, url: env[`${p}_URL`], model: env[`${p}_MODEL`], key: env[`${p}_KEY`], raciocinio: name === 'local' ? 'none' : undefined };
+};
 
 const words = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 const names = (list) => [...new Set(list.map((f) => f.name))].join(', ');
@@ -64,6 +73,12 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
     const inList = whole.filter((f) => lead === null || f.is_lead === lead);
     if (!inList.length && whole.length)
       throw new Refused(`${names(whole)} está nos contatos, mas fora da lista de clientes. Só marcar_lead funciona com esse contato, e só se a usuária disser que é cliente.`);
+    if (!inList.length && !near.length) {
+      // Ela costuma citar a criança da festa, que só aparece dentro da conversa.
+      const cited = await inbox.mentions(tenantId, search, (body) => wanted.every((w) => words(body).includes(w)));
+      if (cited.length && cited.length <= 3)
+        throw new Refused(`${name} não é cliente, mas aparece na conversa de: ${cited.join(', ')}. Para consultar, use ler_conversa com esse cliente. Para mudar algo ou escrever, pergunte antes se é essa pessoa.`);
+    }
     if (!inList.length)
       throw new Refused(`Nenhum cliente encontrado com o nome ${name}.${near.length ? ` Nomes parecidos: ${names(near.slice(0, 5))}. Pergunte se é um deles.` : ''}`);
     const same = inList.filter((f) => words(f.name).join(' ') === wanted.join(' '));
@@ -75,8 +90,12 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
 
   async function run(user, name, args, state) {
     const t = user.tenantId;
-    if (name === 'listar_sem_resposta')
-      return (await inbox.list(t, { waiting: true })).map((c) => ({ nome: c.name, canal: c.kind, desde: c.last_inbound_at, responder_ate: c.window.until, mensagem: c.preview }));
+    if (name === 'listar_sem_resposta') {
+      const canal = args.canal ?? 'todos';
+      if (!CANAIS.includes(canal)) throw new Refused(`Canal inválido. Use: ${CANAIS.join(', ')}`);
+      const list = (await inbox.list(t, { waiting: true })).filter((c) => canal === 'todos' || c.kind === canal);
+      return { canal, total: list.length, clientes: list.map((c) => ({ nome: c.name, canal: c.kind, desde: c.last_inbound_at, responder_ate: c.window.until, mensagem: c.preview })) };
+    }
     if (name === 'ler_conversa') {
       const { conversation, messages } = await inbox.open(t, (await find(t, args.nome)).id);
       return { situacao: conversation.status, mensagens: messages.slice(-15).map((m) => ({ de: m.author, texto: m.body || `[${m.media?.kind ?? 'vazia'}]` })) };
@@ -98,7 +117,10 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
     if (name === 'preparar_resposta') {
       if (typeof args.texto !== 'string' || !args.texto.trim()) throw new Refused('Faltou o texto');
       const c = await find(t, args.nome);
-      if (!c.window.open) throw new Refused(c.window.reason);
+      if (!c.window.open) {
+        state.blocked.add(`Não preparei a mensagem para ${c.name}. ${c.window.reason}`);
+        throw new Refused(c.window.reason);
+      }
       const { rows: [a] } = await db.tenant(t, (q) => q.query(
         'insert into agent_actions (tenant_id, user_id, conversation_id, body) values ($1, $2, $3, $4) returning id, body',
         [t, user.id, c.id, args.texto.trim()]));
@@ -125,6 +147,7 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
           result = await run(user, call.function.name, JSON.parse(call.function.arguments || '{}'), state);
         } catch (e) {
           if (!(e instanceof Refused || e instanceof SyntaxError)) throw e;
+          if (ACOES.includes(call.function.name)) state.refused = true;
           result = { erro: e instanceof SyntaxError ? 'Argumentos inválidos' : e.message };
         }
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
@@ -138,19 +161,25 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
       const task = taskOf(text);
       const engines = (task === 'simples' ? [local, cloud] : [cloud, local]).filter(Boolean);
       if (!engines.length) throw new Refused('O assistente ainda não foi ligado. Fale com quem instalou o CRM.');
-      const state = { changed: false, tokens: 0, proposals: [] };
       for (const engine of engines) {
+        const state = { changed: false, refused: false, tokens: 0, proposals: [], blocked: new Set() };
         const start = Date.now();
         let answer, failure;
         try { answer = await converse(engine, user, history, text, state); } catch (e) { failure = e; }
         await db.tenant(user.tenantId, (c) => c.query(
           'insert into agent_runs (tenant_id, engine, task, ok, tokens, ms) values ($1, $2, $3, $4, $5, $6)',
           [user.tenantId, engine.name, task, !failure, state.tokens, Date.now() - start]));
-        if (!failure) return { text: answer, engine: engine.name, proposals: state.proposals };
+        // O que o CRM recusou aparece por conta dele, sem depender de o modelo contar.
+        const notices = [...state.blocked];
+        if (!failure) {
+          // Se só houve recusa por prazo, o texto do modelo poderia parecer uma mensagem enviada.
+          if (notices.length && !state.changed) return { text: notices.join('\n'), notices: [], engine: engine.name, proposals: [] };
+          if (state.refused && !state.changed) notices.push('Ainda não mudei nem preparei nada.');
+          return { text: answer, notices, engine: engine.name, proposals: state.proposals };
+        }
         console.error('Falha no motor do agente:', failure.message);
         // Não repete em outro motor o que já mudou algo.
-        if (state.changed) return { text: 'Parei no meio, mas isto já ficou feito. Confira antes de pedir de novo.', engine: engine.name, proposals: state.proposals };
-        state.tokens = 0;
+        if (state.changed) return { text: 'Parei no meio, mas isto já ficou feito. Confira antes de pedir de novo.', notices, engine: engine.name, proposals: state.proposals };
       }
       throw new Refused('O assistente está fora do ar. A caixa de entrada continua funcionando.');
     },

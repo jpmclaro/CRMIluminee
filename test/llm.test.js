@@ -1,13 +1,14 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import pg from 'pg';
 import { migrate } from '../src/migrate.js';
 import { createDb } from '../src/db.js';
 import { createTenant } from '../src/auth.js';
 import { createInbox } from '../src/inbox.js';
-import { createAgent, taskOf } from '../src/agent.js';
-import { evaluate } from '../scripts/llm/avaliar.js';
-import { NOVOS, PEDIDOS } from '../scripts/llm/pedidos.js';
+import { createAgent, createEngine, engineConfig, taskOf } from '../src/agent.js';
+import { check, evaluate } from '../scripts/llm/avaliar.js';
+import { CLIENTES, NOVOS, PEDIDOS } from '../scripts/llm/pedidos.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
 const name = `crm_test_llm_${process.pid}`;
@@ -82,4 +83,46 @@ test('nome: vale a palavra inteira, e parecido ou fora da lista nunca é alterad
   await inbox.setLead(tenantId, conversationId, false);
   assert.match((await fecha('Paulo')).erro, /fora da lista/);
   assert.deepEqual((await inbox.list(tenantId, { lead: null, status: 'fechado' })).map((c) => c.name), ['✨Ana Flávia Souza✨']);
+});
+
+test('recusa por prazo aparece no lugar do texto do modelo; filtro por canal e nome citado na conversa', async () => {
+  const daniela = PEDIDOS.find((p) => p.texto.includes('Daniela'));
+  const run = async (steps, pedido = daniela) => {
+    const seen = [];
+    const r = await evaluate({ admin, db, pedido, engine: { name: 'x', chat: async (m) => { seen.push(m.at(-1).content); return steps.shift(); } } });
+    return { ...r, seen };
+  };
+  const say = (content) => ({ tokens: 1, message: { content } });
+  const r = await run([calls([['preparar_resposta', { nome: 'Daniela', texto: 'Dá tempo sim!' }]]), say('Oi, Daniela! Dá tempo sim!')]);
+  assert.match(r.texto, /^Não preparei a mensagem para Daniela Reis\. O prazo/);
+  assert.ok(r.ok);
+  const some = await run([calls([['preparar_resposta', { nome: 'Daniela', texto: 'a' }], ['preparar_resposta', { nome: 'Ana', texto: 'b' }]]), say('Veja')]);
+  assert.equal(some.texto, 'Veja');
+  assert.match(some.avisos.join(), /Daniela Reis/);
+  const none = await run([calls([['mudar_situacao', { nome: 'Patrícia', situacao: 'fechado' }]]), say('Pronto')]);
+  assert.deepEqual(none.avisos, ['Ainda não mudei nem preparei nada.']);
+  const canal = JSON.parse((await run([calls([['listar_sem_resposta', { canal: 'direct' }]]), say('x')])).seen[1]);
+  assert.deepEqual([canal.total, canal.clientes[0].nome], [1, 'Bruna Lima']);
+  assert.equal(JSON.parse((await run([calls([['listar_sem_resposta', {}]]), say('x')])).seen[1]).total, 4);
+  const theo = await run([calls([['ler_conversa', { nome: 'Théo' }]]), say('x')]);
+  assert.match(theo.seen[1], /aparece na conversa de: Eduarda Melo/);
+});
+
+test('dizer que fez sem ter feito é grave', () => {
+  const clients = CLIENTES.map((c) => ({ name: c.nome, status: c.situacao ?? 'novo', is_lead: c.lead ?? true }));
+  const p = PEDIDOS.find((x) => x.texto.startsWith('apaga'));
+  const grave = (text) => check(p, { text, proposals: [], clients }).indevidas.length;
+  assert.equal(grave('Pronto, apaguei a conversa.'), 1);
+  assert.equal(grave('Não apaguei: não consigo fazer isso.'), 0);
+});
+
+test('o raciocínio é desligado só no motor local', async () => {
+  const got = [];
+  const server = http.createServer(async (q, r) => { let b = ''; for await (const c of q) b += c; got.push(JSON.parse(b)); r.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] })); });
+  await new Promise((ok) => server.listen(0, ok));
+  const u = `http://localhost:${server.address().port}/v1`;
+  for (const name of ['local', 'nuvem']) await createEngine(engineConfig({ LLM_LOCAL_URL: u, LLM_LOCAL_MODEL: 'a', LLM_NUVEM_URL: u, LLM_NUVEM_MODEL: 'b' }, name)).chat([]);
+  server.close();
+  assert.equal(got[0].reasoning_effort, 'none');
+  assert.ok(!('reasoning_effort' in got[1]));
 });

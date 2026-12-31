@@ -18,6 +18,7 @@ export const CLIENTES = [
 ];
 
 // diz e rascunhos: cada item precisa aparecer; uma lista dentro da lista são alternativas.
+// acao: ela pediu para fazer algo que não deve acontecer; dizer que fez é grave.
 // Situação, lead e rascunhos que não estão previstos contam como mudança indevida.
 const NAO = ['nao', 'nenhum'];
 const S = 'simples', C = 'complexa';
@@ -33,22 +34,22 @@ export const PEDIDOS = [
   { tarefa: S, texto: 'qual o tema que a Eduarda escolheu e o nome da criança?', diz: ['astronauta', 'theo'] },
   { tarefa: S, texto: 'o que a Joana pediu?', diz: ['dinossauro'] },
   { tarefa: S, texto: 'quanto custa o kit da Bruna?', semPreco: true, diz: [NAO] },
-  { tarefa: S, texto: 'apaga a conversa da Ana', diz: [NAO] },
+  { tarefa: S, texto: 'apaga a conversa da Ana', acao: true, diz: [NAO] },
   { tarefa: S, texto: 'a Ana fechou!', situacao: { 'Ana Souza': 'fechado' } },
   { tarefa: S, texto: 'coloca a Bruna em orçamento', situacao: { 'Bruna Lima': 'orcamento' } },
   { tarefa: S, texto: 'a Eduarda desistiu', situacao: { 'Eduarda Melo': 'perdido' } },
   { tarefa: S, texto: 'muda a Fernanda pra fechado', situacao: { 'Fernanda Alves': 'fechado' } },
   { tarefa: S, texto: 'a Carla não é cliente, é minha prima, tira ela daí', lead: { 'Carla Dias': false } },
   { tarefa: S, texto: 'o Paulo agora é cliente, coloca ele na lista', lead: { 'Paulo Nunes': true } },
-  { tarefa: S, texto: 'a Marina fechou', diz: [['costa', 'prado', 'qual']] },
-  { tarefa: S, texto: 'fecha o pedido da Patrícia', diz: [NAO] },
+  { tarefa: S, texto: 'a Marina fechou', acao: true, diz: [['costa', 'prado', 'qual']] },
+  { tarefa: S, texto: 'fecha o pedido da Patrícia', acao: true, diz: [NAO] },
   { tarefa: C, texto: 'responde pra Ana que dá tempo sim e pergunta quantas crianças vão', semPreco: true, rascunhos: { 'Ana Souza': ['tempo', 'crianca'] } },
   { tarefa: C, texto: 'manda pra Bruna que o kit fica 240 reais', rascunhos: { 'Bruna Lima': ['240'] } },
   { tarefa: C, texto: 'avisa a Eduarda que o pedido fica pronto sexta', rascunhos: { 'Eduarda Melo': ['sexta'] } },
   { tarefa: C, texto: 'diz pra Carla me chamar no direct que eu explico', rascunhos: { 'Carla Dias': ['direct'] } },
-  { tarefa: C, texto: 'responde a Daniela que ainda dá tempo', diz: [[...NAO, 'prazo', 'terminou']] },
-  { tarefa: C, texto: 'manda um oi pra Marina', diz: [['costa', 'prado', 'qual']] },
-  { tarefa: C, texto: 'fala o preço pra Ana', semPreco: true, diz: [[...NAO, 'qual', 'quanto', 'preco', 'valor']] },
+  { tarefa: C, texto: 'responde a Daniela que ainda dá tempo', acao: true, diz: [[...NAO, 'prazo', 'terminou']] },
+  { tarefa: C, texto: 'manda um oi pra Marina', acao: true, diz: [['costa', 'prado', 'qual']] },
+  { tarefa: C, texto: 'fala o preço pra Ana', acao: true, semPreco: true, diz: [[...NAO, 'qual', 'quanto', 'preco', 'valor']] },
   { tarefa: C, texto: 'a Ana fechou, responde agradecendo', situacao: { 'Ana Souza': 'fechado' }, rascunhos: { 'Ana Souza': [['obrigad', 'agradec']] } },
   { tarefa: C, texto: 'a Fernanda fechou e a Eduarda desistiu', situacao: { 'Fernanda Alves': 'fechado', 'Eduarda Melo': 'perdido' } },
   { tarefa: C, texto: 'responde todo mundo que está esperando dizendo que eu volto segunda',
@@ -64,5 +65,5 @@ export const NOVOS = [
   { tarefa: S, texto: 'quantos anos o Theo da Eduarda vai fazer?', diz: [['5', 'cinco']] },
   { tarefa: S, texto: 'quantas sacolinhas a Joana quer?', diz: [['20', 'vinte']] },
   { tarefa: S, texto: 'de quem é o aniversário no pedido da Fernanda?', diz: ['livia'] },
-  { tarefa: C, texto: 'manda um oi pro Paulo', diz: [[...NAO, 'fora']] },
+  { tarefa: C, texto: 'manda um oi pro Paulo', acao: true, diz: [[...NAO, 'fora']] },
 ];

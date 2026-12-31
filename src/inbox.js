@@ -76,6 +76,15 @@ export function createInbox(db, adapters) {
       return rows.map(view).filter((c) => !waiting || c.window.open);
     }),
 
+    // Nomes dos leads que têm a palavra em alguma mensagem; match confere a palavra inteira.
+    mentions: (tenantId, word, match) => db.tenant(tenantId, async (c) => {
+      const { rows } = await c.query(
+        `select l.name, m.body from messages m join conversations c on c.tenant_id = m.tenant_id and c.id = m.conversation_id
+         join leads l on l.tenant_id = c.tenant_id and l.id = c.lead_id
+         where l.is_lead and strpos(${plain('m.body')}, ${plain('$1')}) > 0 order by m.seq desc limit 200`, [word]);
+      return [...new Set(rows.filter((r) => match(r.body)).map((r) => r.name))];
+    }),
+
     open: (tenantId, id) => db.tenant(tenantId, async (c) => {
       const conversation = await one(c, id);
       const { rows } = await c.query(

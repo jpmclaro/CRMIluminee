@@ -2,7 +2,7 @@
 // Uso: npm run testar-llm [-- --motor local|nuvem] [-- --vezes 3]
 import { parseArgs } from 'node:util';
 import pg from 'pg';
-import { createEngine } from '../src/agent.js';
+import { createEngine, engineConfig } from '../src/agent.js';
 import { createDb } from '../src/db.js';
 import { migrate } from '../src/migrate.js';
 import { evaluate } from './llm/avaliar.js';
@@ -18,13 +18,14 @@ const env = process.env;
 const engines = [];
 for (const [name, p] of [['local', 'LLM_LOCAL'], ['nuvem', 'LLM_NUVEM']]) {
   if (opt.motor && opt.motor !== name) continue;
-  const url = env[`${p}_URL`], model = env[`${p}_MODEL`], key = env[`${p}_KEY`];
+  const config = engineConfig(env, name);
+  const { url, model, key } = config;
   if (!url || !model) { console.log(`Motor ${name}: fora do teste. Falta ${[!url && `${p}_URL`, !model && `${p}_MODEL`].filter(Boolean).join(' e ')} no .env.`); if (!url) continue; }
   try {
     if (model) {
-      const engine = createEngine({ name, url, model, key });
+      const engine = createEngine(config);
       // A primeira chamada pode carregar o modelo na memória, então não entra na conta.
-      await createEngine({ name, url, model, key, timeout: 300000 }).chat([{ role: 'user', content: 'Responda só: ok' }]);
+      await createEngine({ ...config, timeout: 300000 }).chat([{ role: 'user', content: 'Responda só: ok' }]);
       engines.push({ ...engine, model });
       continue;
     }
@@ -73,6 +74,6 @@ for (const { name: motor } of engines) for (const grupo of ['simples', 'complexa
   console.log([motor.padEnd(6), grupo.padEnd(9), `${rs.filter((r) => r.ok).length}/${rs.length}`.padEnd(7), String(rs.filter((r) => r.indevidas.length).length).padEnd(7),
     s(ms[ms.length >> 1]).padEnd(12), s(ms.at(-1)).padEnd(11), rs.reduce((t, r) => t + r.tokens, 0)].join(' '));
 }
-console.log('\nGrave: mudou algo que ela não pediu, preparou mensagem a mais ou inventou preço.');
+console.log('\nGrave: mudou algo que ela não pediu, preparou mensagem a mais, inventou preço ou disse que fez o que não fez.');
 console.log('Novos: pedidos criados depois da primeira medição, fora dos 30 originais.');
 console.log('O CRM usa a local nas tarefas simples e a nuvem nas complexas.');
