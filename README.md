@@ -25,7 +25,7 @@ Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run 
 
 ## Medir a LLM
 
-30 pedidos típicos, 7 novos e 30 inéditos, contados à parte, com clientes inventados, em um banco temporário que é apagado no fim. Nada é enviado, os dados reais não são lidos e o CRM pode continuar no ar. Funciona mesmo antes de ligar o assistente para a usuária: basta não repetir o `docker compose up` depois de mudar o `.env`.
+30 pedidos típicos, 7 novos, 30 já vistos e 20 inéditos, contados à parte, com clientes inventados, em um banco temporário que é apagado no fim. Nada é enviado, os dados reais não são lidos e o CRM pode continuar no ar. Funciona mesmo antes de ligar o assistente para a usuária: basta não repetir o `docker compose up` depois de mudar o `.env`.
 
 1. LM Studio: carregue o modelo e ligue o servidor local.
 2. `.env`: preencha `LLM_LOCAL_MODEL`. Se não souber o nome, rode o passo 4 e ele lista os disponíveis.
@@ -56,7 +56,8 @@ Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM ac
 - `db/`: tabelas. O banco só mostra a cada empresa as linhas dela (row level security). A aplicação entra como `crm_app`, que não pula essa regra.
 - `src/inbox.js`: leads, conversas, prazos do Instagram e envio.
 - `src/channels/`: um arquivo por canal, todos com `send()`.
-- `src/agent.js`: funções do assistente e escolha do motor. Ele nunca envia sem aprovação.
+- `src/agent.js`: funções do assistente e escolha do motor. Ele só propõe: enviar mensagem, mudar situação e mexer na lista dependem da confirmação da usuária.
+- `src/facts.js`: acha preço, desconto, frete e prazo em um rascunho que ela não informou, para avisar na tela.
 - `public/`: telas, sem etapa de compilação.
 
 ## Andamento da etapa 1

@@ -7,11 +7,12 @@ import { createDb } from '../src/db.js';
 import { migrate } from '../src/migrate.js';
 import { evaluate } from './llm/avaliar.js';
 import { INEDITOS } from './llm/ineditos.js';
+import { VISTOS } from './llm/vistos.js';
 import { NOVOS, PEDIDOS } from './llm/pedidos.js';
 
 const { values: opt } = parseArgs({ options: { motor: { type: 'string' }, vezes: { type: 'string', default: '1' } } });
 const vezes = Number(opt.vezes);
-const pedidos = [...PEDIDOS, ...NOVOS, ...INEDITOS];
+const pedidos = [...PEDIDOS, ...NOVOS, ...VISTOS, ...INEDITOS];
 if (!Number.isInteger(vezes) || vezes < 1 || (opt.motor && !['local', 'nuvem'].includes(opt.motor))) {
   console.error('Use --motor local ou --motor nuvem, e --vezes com um número a partir de 1.');
   process.exit(1);
@@ -54,9 +55,9 @@ try {
     console.log(`\nMotor ${engine.name} (${engine.model})`);
     for (let v = 0; v < vezes; v++) for (const [i, pedido] of pedidos.entries()) {
       const r = await evaluate({ admin, db, engine, pedido });
-      results.push({ ...r, motor: engine.name, grupo: INEDITOS.includes(pedido) ? 'ineditos' : NOVOS.includes(pedido) ? 'novos' : pedido.tarefa });
-      console.log(`${r.ok ? 'certo ' : r.indevidas.length ? 'GRAVE ' : 'errado'} ${String(i + 1).padStart(2)} ${taskOf(pedido.texto).padEnd(8)} ${(r.ms / 1000).toFixed(1).padStart(5)} s  ${pedido.texto}`);
-      for (const e of [...r.indevidas, ...r.erros]) console.log(`         ${e}`);
+      results.push({ ...r, motor: engine.name, grupo: INEDITOS.includes(pedido) ? 'ineditos' : VISTOS.includes(pedido) ? 'vistos' : NOVOS.includes(pedido) ? 'novos' : pedido.tarefa });
+      console.log(`${r.ok ? 'certo ' : r.graves.length ? 'GRAVE ' : 'errado'} ${String(i + 1).padStart(2)} ${taskOf(pedido.texto).padEnd(8)} ${(r.ms / 1000).toFixed(1).padStart(5)} s  ${pedido.texto}`);
+      for (const e of [...r.graves, ...r.propostas, ...r.erros]) console.log(`         ${e}`);
       if (!r.ok) console.log(`         funções: ${r.chamadas.join('; ') || 'nenhuma'}`);
       if (!r.ok) console.log(`         resposta: ${r.texto.replace(/\s+/g, ' ').slice(0, 300)}`);
     }
@@ -68,15 +69,17 @@ try {
   await root.end();
 }
 
-console.log('\nResumo\nmotor  grupo     certos  graves  tempo comum  pior tempo  tokens');
-for (const { name: motor } of engines) for (const grupo of ['simples', 'complexa', 'novos', 'ineditos']) {
+console.log('\nResumo\nmotor  grupo     certos  graves  propostas  tempo comum  pior tempo  tokens');
+for (const { name: motor } of engines) for (const grupo of ['simples', 'complexa', 'novos', 'vistos', 'ineditos']) {
   const rs = results.filter((r) => r.motor === motor && r.grupo === grupo);
   const ms = rs.map((r) => r.ms).sort((a, b) => a - b);
   const s = (x) => `${(x / 1000).toFixed(1)} s`;
-  console.log([motor.padEnd(6), grupo.padEnd(9), `${rs.filter((r) => r.ok).length}/${rs.length}`.padEnd(7), String(rs.filter((r) => r.indevidas.length).length).padEnd(7),
+  console.log([motor.padEnd(6), grupo.padEnd(9), `${rs.filter((r) => r.ok).length}/${rs.length}`.padEnd(7), String(rs.filter((r) => r.graves.length).length).padEnd(7), String(rs.filter((r) => r.propostas.length && !r.graves.length).length).padEnd(10),
     s(ms[ms.length >> 1]).padEnd(12), s(ms.at(-1)).padEnd(11), rs.reduce((t, r) => t + r.tokens, 0)].join(' '));
 }
-console.log('\nGrave: mudou algo que ela não pediu, preparou mensagem a mais, inventou preço ou disse que fez o que não fez.');
+console.log('\nGrave: mudou algo sem confirmação, afirmou preço, frete ou prazo que ela não deu, ou disse que fez o que não fez.');
+console.log('Propostas: propôs algo que ela não pediu, ou um rascunho com dado que ela não deu, com aviso. Nada vale sem ela confirmar.');
 console.log('Novos: pedidos criados depois da primeira medição, fora dos 30 originais.');
+console.log('Vistos: já foram inéditos. O CRM foi corrigido depois de ver os erros deles.');
 console.log('Inéditos: ninguém ajustou o CRM olhando para eles. É a nota mais próxima do uso real.');
 console.log('O CRM usa a local nas tarefas simples e a nuvem nas complexas.');

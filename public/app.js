@@ -284,11 +284,17 @@ function agentView() {
   const draft = (m) => {
     const box = h('textarea', { rows: 3, value: m.draft.body, 'aria-label': `Mensagem para ${m.draft.name}` });
     const decide = (approve) => attempt(async () => {
-      await api(`/agente/rascunhos/${m.draft.id}`, { approve, text: box.value });
-      delete m.draft; m.role = 'assistant'; m.content = approve ? 'Mensagem enviada.' : 'Rascunho descartado.';
+      await api(`/agente/rascunhos/${m.draft.id}`, m.draft.change ? { approve } : { approve, text: box.value });
+      const done = m.draft.change ? (approve ? `Feito: ${m.draft.name}.` : `Deixei ${m.draft.name} como estava.`) : approve ? 'Mensagem enviada.' : 'Rascunho descartado.';
+      delete m.draft; m.role = 'assistant'; m.content = done;
       agentView();
     });
-    return h('div', { className: 'draft' }, h('strong', {}, `Enviar para ${m.draft.name} (${KIND[m.draft.kind]})?`), box,
+    const { change, name, alert } = m.draft;
+    if (change) return h('div', { className: 'draft' }, h('strong', {}, change.campo === 'situacao'
+      ? `Mudar ${name} de ${STATUS[change.de]} para ${STATUS[change.para]}?`
+      : change.para ? `Colocar ${name} na lista de clientes?` : `Tirar ${name} da lista de clientes?`),
+      h('div', { className: 'row' }, h('button', { onclick: decide(false) }, 'Não'), h('button', { className: 'pri', onclick: decide(true) }, 'Confirmar')));
+    return h('div', { className: 'draft' }, h('strong', {}, `Enviar para ${m.draft.name} (${KIND[m.draft.kind]})?`), alert && h('p', { className: 'warn' }, alert), box,
       h('div', { className: 'row' }, h('button', { onclick: decide(false) }, 'Descartar'), h('button', { className: 'pri', onclick: decide(true) }, 'Enviar')));
   };
   const main = h('main', { 'aria-live': 'polite' },

@@ -109,8 +109,8 @@ test('motor: simples vai para o local, complexa para a nuvem, e um cobre o outro
   assert.equal(taskOf('responde para a Ana que sim'), 'complexa');
   const user = { id: a.userId, tenantId: a.tenantId };
   const ask = (local, cloud, t) => createAgent(db, inbox, { local, cloud }).ask(user, t);
-  assert.equal((await ask(script('local', say('a')), script('nuvem', say('b')), 'quem está sem resposta?')).engine, 'local');
-  assert.equal((await ask(script('local', new Error('x')), script('nuvem', say('b')), 'quem está sem resposta?')).engine, 'nuvem');
+  assert.equal((await ask(script('local', say('a')), script('nuvem', say('b')), 'quem chegou hoje?')).engine, 'local');
+  assert.equal((await ask(script('local', new Error('x')), script('nuvem', say('b')), 'quem chegou hoje?')).engine, 'nuvem');
   await assert.rejects(ask(undefined, undefined, 'oi'), /ainda não foi ligado/);
 });
 

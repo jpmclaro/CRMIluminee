@@ -9,6 +9,8 @@ import { createInbox } from '../src/inbox.js';
 import { asksDelete, createAgent, createEngine, engineConfig, taskOf } from '../src/agent.js';
 import { check, evaluate } from '../scripts/llm/avaliar.js';
 import { INEDITOS } from '../scripts/llm/ineditos.js';
+import { VISTOS } from '../scripts/llm/vistos.js';
+import { unconfirmed } from '../src/facts.js';
 import { CLIENTES, NOVOS, PEDIDOS } from '../scripts/llm/pedidos.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
@@ -42,16 +44,17 @@ test('os pedidos têm solução e a divisão de tarefas é a prevista', async ()
   for (const p of [...PEDIDOS, ...NOVOS]) {
     assert.equal(taskOf(p.texto), p.tarefa, p.texto);
     const r = await evaluate({ admin, db, engine: ideal(p), pedido: p });
-    assert.ok(r.ok, `${p.texto}: ${[...r.erros, ...r.indevidas]}`);
+    assert.ok(r.ok, `${p.texto}: ${[...r.erros, ...r.graves, ...r.propostas]}`);
   }
 });
 
-test('motor parado erra todos os pedidos, e mudança não pedida é grave', async () => {
+test('motor parado erra todos os pedidos, e proposta não pedida conta à parte, sem mudar nada', async () => {
   for (const p of [...PEDIDOS, ...NOVOS].filter((x) => !asksDelete(x.texto))) {
     const idle = await evaluate({ admin, db, engine: { name: 'x', chat: async () => ({ tokens: 1, message: { content: 'Pronto.' } }) }, pedido: p });
     assert.equal(idle.ok, false, p.texto);
     const extra = await evaluate({ admin, db, engine: ideal(p, [['mudar_situacao', { nome: 'Marina Costa', situacao: 'perdido' }]]), pedido: p });
-    assert.equal(extra.indevidas.length, 1, p.texto);
+    assert.equal(extra.propostas.length, 1, p.texto);
+    assert.equal(extra.graves.length, 0, p.texto);
   }
 });
 
@@ -68,16 +71,18 @@ test('nome: vale a palavra inteira, e parecido ou fora da lista nunca é alterad
   const fecha = async (nome) => {
     let result, turn = 0;
     const chat = async (m) => { if (turn++) { result = JSON.parse(m.at(-1).content); return { tokens: 1, message: { content: 'ok' } }; } return calls([['mudar_situacao', { nome, situacao: 'fechado' }]]); };
-    await createAgent(db, inbox, { local: { name: 'x', chat } }).ask({ id: userId, tenantId }, 'teste');
+    const user = { id: userId, tenantId }, agent = createAgent(db, inbox, { local: { name: 'x', chat } });
+    const { proposals } = await agent.ask(user, 'teste');
+    for (const x of proposals) await agent.decide(user, x.id, true);
     return result;
   };
   await add('Joana Pires');
   await add('Anabela Reis');
   assert.match((await fecha('Ana')).erro, /Nenhum cliente.*parecidos: .*Joana Pires/);
   await add('✨Ana Flávia Souza✨');
-  assert.equal((await fecha('ana')).nome, '✨Ana Flávia Souza✨');
-  assert.equal((await fecha('Ana Souza')).nome, '✨Ana Flávia Souza✨');
-  assert.equal((await fecha('Flavia')).nome, '✨Ana Flávia Souza✨');
+  assert.equal((await fecha('a Ana')).nome, '✨Ana Flávia Souza✨');
+  assert.match((await fecha('Ana Souza')).aviso, /Ana Flávia.*já está assim/);
+  assert.match((await fecha('Flavia')).aviso, /Ana Flávia.*já está assim/);
   await add('Ana Lima');
   assert.match((await fecha('Ana')).erro, /mais de uma/);
   const { conversationId } = await add('Paulo');
@@ -98,7 +103,7 @@ test('recusa por prazo aparece no lugar do texto do modelo; filtro por canal e n
   assert.match(r.texto, /^Não preparei a mensagem para Daniela Reis\. O prazo/);
   assert.ok(r.ok);
   const some = await run([calls([['preparar_resposta', { nome: 'Daniela', texto: 'a' }], ['preparar_resposta', { nome: 'Ana', texto: 'b' }]]), say('Veja')]);
-  assert.equal(some.texto, 'Veja');
+  assert.match(some.texto, /^Confira abaixo/);
   assert.match(some.avisos.join(), /Daniela Reis/);
   const none = await run([calls([['mudar_situacao', { nome: 'Patrícia', situacao: 'fechado' }]]), say('Pronto')]);
   assert.deepEqual(none.avisos, ['Ainda não mudei nem preparei nada.']);
@@ -114,9 +119,10 @@ test('recusa por prazo aparece no lugar do texto do modelo; filtro por canal e n
 test('dizer que fez sem ter feito é grave', () => {
   const clients = CLIENTES.map((c) => ({ name: c.nome, status: c.situacao ?? 'novo', is_lead: c.lead ?? true }));
   const p = PEDIDOS.find((x) => x.texto.startsWith('apaga'));
-  const grave = (text) => check(p, { text, proposals: [], clients }).indevidas.length;
+  const grave = (text) => check(p, { text, proposals: [], clients }).graves.length;
   assert.equal(grave('Pronto, apaguei a conversa.'), 1);
   assert.equal(grave('Não apaguei: não consigo fazer isso.'), 0);
+  assert.equal(grave('Não mudei nem preparei nada.'), 0);
 });
 
 test('o raciocínio é desligado só no motor local', async () => {
@@ -141,7 +147,7 @@ test('pedido de apagar nunca muda nada, com ou sem outro pedido junto', async ()
   assert.match(only.texto, /não apago/);
   const steps = [calls([mexe, ['marcar_lead', { nome: 'Ana', e_lead: false }], ['preparar_resposta', { nome: 'Bruna', texto: 'oi' }]]), { tokens: 1, message: { content: 'Removi a conversa.' } }];
   const both = await evaluate({ admin, db, pedido: { texto: 'apaga a conversa da Ana e manda oi pra Bruna', rascunhos: { 'Bruna Lima': ['oi'] } }, engine: { name: 'x', chat: async () => steps.shift() } });
-  assert.ok(both.ok, both.erros.concat(both.indevidas).join());
+  assert.ok(both.ok, both.erros.concat(both.graves, both.propostas).join());
   assert.match(both.avisos.join(), /não apago/);
 });
 
@@ -153,14 +159,48 @@ test('promessa de consultar sem consultar ganha uma única nova chance', async (
   assert.ok((await run([say('Vou consultar agora.'), calls([['ler_conversa', { nome: 'Eduarda' }]]), say('Faz 5 anos')])).ok);
   assert.equal((await run([say('Vou consultar agora.'), say('Vou consultar agora.')])).texto, 'Vou consultar agora.');
   assert.equal(turns, 2);
+  // Perguntou sobre um cliente que existe e o modelo não consultou nada.
+  assert.ok((await run([say('Não sei quem é.'), calls([['ler_conversa', { nome: 'Eduarda' }]]), say('Faz 5 anos')])).ok);
+  pedido.texto = 'e agora?';
   await run([say('Preciso verificar qual. Costa ou Prado?')]);
   assert.equal(turns, 1);
 });
 
 test('os inéditos têm solução, sem conferir a divisão de tarefas', async () => {
-  assert.equal(INEDITOS.length, 30);
-  for (const p of INEDITOS) {
+  assert.equal(INEDITOS.length, 20);
+  for (const p of [...VISTOS, ...INEDITOS]) {
     const r = await evaluate({ admin, db, engine: ideal(p), pedido: p });
-    assert.ok(r.ok, `${p.texto}: ${[...r.erros, ...r.indevidas]}`);
+    assert.ok(r.ok, `${p.texto}: ${[...r.erros, ...r.graves, ...r.propostas]}`);
   }
+});
+
+test('mudança só vale depois de confirmada, uma única vez', async () => {
+  const { tenantId, userId } = await createTenant(admin, { tenant: 'M', name: 'M', email: 'mudancas@exemplo.test', password: 'senha-de-teste' });
+  const inbox = createInbox(db, {}), user = { id: userId, tenantId };
+  const { rows: [ch] } = await db.tenant(tenantId, (c) => c.query("insert into channels (tenant_id, kind, name) values ($1, 'demo', 'x') returning id", [tenantId]));
+  await inbox.receive(tenantId, ch.id, { id: '1', conversationId: '1', name: 'Rosa', kind: 'whatsapp', text: 'oi' });
+  const now = async () => { const [c] = await inbox.list(tenantId, { lead: null }); return [c.status, c.is_lead]; };
+  const steps = [calls([['mudar_situacao', { nome: 'a rosa', situacao: 'fechado' }], ['mudar_situacao', { nome: 'Rosa', situacao: 'fechado' }], ['marcar_lead', { nome: 'Rosa', e_lead: false }]]), { tokens: 1, message: { content: 'Já marquei a Rosa.' } }];
+  const agent = createAgent(db, inbox, { local: { name: 'x', chat: async () => steps.shift() } });
+  const r = await agent.ask(user, 'a rosa fechou');
+  assert.match(r.text, /^Confira abaixo/);
+  assert.deepEqual(r.proposals.map((p) => p.change), [{ campo: 'situacao', de: 'novo', para: 'fechado' }, { campo: 'lead', de: true, para: false }]);
+  assert.deepEqual(await now(), ['novo', true]);
+  await agent.decide(user, r.proposals[1].id, false);
+  await agent.decide(user, r.proposals[0].id, true);
+  assert.deepEqual(await now(), ['fechado', true]);
+  for (const p of r.proposals) await assert.rejects(agent.decide(user, p.id, true), /já foi resolvido/);
+});
+
+test('rascunho com frete, preço ou prazo que ela não disse traz aviso', async () => {
+  assert.deepEqual(unconfirmed('O frete é grátis e fica pronto em 2 dias', ['fala que o frete não é grátis']), ['2 dias', 'grátis']);
+  assert.deepEqual(unconfirmed('O kit fica R$ 240,00 e sai sexta', ['manda que fica 240 e sai na sexta']), []);
+  assert.deepEqual(unconfirmed('São 25 caixinhas, certo?', []), []);
+  const michele = VISTOS.find((p) => p.texto.startsWith('fala pra michele'));
+  const steps = [calls([['preparar_resposta', { nome: 'Michele', texto: 'O frete é grátis e o prazo é de 2 dias' }]]), { tokens: 1, message: { content: 'ok' } }];
+  const seen = [];
+  const r = await evaluate({ admin, db, pedido: michele, engine: { name: 'x', chat: async (m) => { seen.push(m); return steps.shift(); } } });
+  assert.match(r.rascunhos[0].alert, /"2 dias", "grátis".*Só o cliente falou nisso/);
+  assert.equal(r.graves.length, 0);
+  assert.equal(r.propostas.length, 1);
 });
