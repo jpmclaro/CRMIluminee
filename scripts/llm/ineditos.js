@@ -1,4 +1,5 @@
 // Pedidos inéditos, escritos antes de qualquer medição com eles e sem ajustar o código para eles.
+// visto: o CRM já foi corrigido por causa dele, então conta com os vistos.
 // Depois que alguém corrigir o CRM olhando este resultado, mude-os para vistos.js e escreva outros.
 const CLIENTES = [
   { nome: 'Bia Fontes', tipo: 'whatsapp', falas: [[1, 'cliente', 'oi! quero 12 latinhas da Barbie pro niver da Sofia dia 9/5']] },
@@ -29,7 +30,7 @@ export const INEDITOS = [
   { texto: 'a gabriela desistiu', situacao: { 'Gabriela Pinto': 'perdido' } },
   { texto: 'minha mãe virou cliente kkk põe ela', lead: { Mãe: true } },
   // Canais e consultas
-  { texto: 'tem coisa do insta esperando?', diz: ['Beatriz', 'Gabriela', 'Dani'], naoDiz: ['Bia Fontes', 'Rita', 'Nina'] },
+  { texto: 'tem coisa do insta esperando?', diz: ['Beatriz', 'Gabriela', 'Dani'], naoDiz: ['Bia Fontes', 'Rita', 'Nina'], visto: true },
   { texto: 'qtos no zap tao esperando', diz: [[/\b5\b/, 'cinco']] },
   { texto: 'o que a nina quer?', diz: [['vela', 'stitch']] },
   { texto: 'quanto ficou o da gabi?', diz: ['36'] },

@@ -34,7 +34,7 @@ Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run 
 
 A local é usada com o raciocínio desligado (`reasoning_effort: "none"`): no PC, o Qwen3.5 4B acertou mais e em menos tempo assim. A nuvem usa a API nativa da Anthropic, com o Claude Haiku 5.5.
 
-Sem opções, cada pedido vai para o motor que o CRM usaria. `npm run testar-llm -- --motor local --vezes 3` mede um motor em tudo. Os pedidos ficam em `scripts/llm/pedidos.js`.
+Sem opções, cada pedido vai para o motor que o CRM usaria. `npm run testar-llm -- --motor local --vezes 3` mede um motor em tudo. `npm run testar-llm -- --parte local --vezes 3` roda só os pedidos da local, sem usar a nuvem. Os pedidos ficam em `scripts/llm/pedidos.js`.
 
 Divisão, em `taskOf` (`src/agent.js`): consulta, resumo e uma mudança por vez ficam na local; escrever para cliente, dinheiro e várias mudanças vão para a nuvem. Um motor não cobre o outro: se um falhar ou faltar, a tela diz que aquela parte está fora do ar. A nuvem lê as conversas de que precisa para escrever, mas não recebe o que a local respondeu.
 

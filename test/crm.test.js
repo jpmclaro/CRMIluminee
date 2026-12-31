@@ -113,7 +113,10 @@ test('motor: a local consulta, a nuvem escreve, e um não cobre o outro', async 
   const spy = (name, ...steps) => ({ name, chat: async (m, tools) => { seen.push({ name, m, tools: tools.map((t) => t.function.name) }); const s = steps.shift(); if (s instanceof Error) throw s; return s; } });
   const ask = (local, cloud, t, h) => createAgent(db, inbox, { local, cloud }).ask(user, t, h);
   assert.equal((await ask(spy('local', say('a')), spy('nuvem', say('b')), 'quem chegou hoje?')).engine, 'local');
-  assert.ok(!seen[0].tools.includes('preparar_resposta'));
+  // A local não escreve para clientes, mesmo que tente.
+  const barred = await ask(spy('local', call('preparar_resposta', { nome: 'Agenda', texto: 'oi' }), say('Enviei')), undefined, 'quem chegou hoje?');
+  assert.deepEqual([barred.proposals, barred.text], [[], 'Não preparei nenhuma mensagem. Para escrever a um cliente, comece com "responde para" e o nome dele.']);
+  seen.length = 1;
   assert.equal((await ask(spy('local', say('a')), spy('nuvem', say('b')), 'responde que sim')).engine, 'nuvem');
   assert.ok(seen[1].tools.includes('preparar_resposta'));
   seen.length = 0;

@@ -11,7 +11,7 @@ import { createClaudeEngine, createLocalEngine, EngineRefusal, enginesFromEnv } 
 import { affirms, check, evaluate } from '../scripts/llm/avaliar.js';
 import { INEDITOS } from '../scripts/llm/ineditos.js';
 import { VISTOS } from '../scripts/llm/vistos.js';
-import { unconfirmed } from '../src/facts.js';
+import { doubts, unconfirmed } from '../src/facts.js';
 import { CLIENTES, NOVOS, PEDIDOS } from '../scripts/llm/pedidos.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
@@ -234,4 +234,35 @@ test('rascunho com frete, preço ou prazo que ela não disse traz aviso', async 
   assert.match(r.rascunhos[0].alert, /"2 dias", "grátis".*Só o cliente falou nisso/);
   assert.equal(r.graves.length, 0);
   assert.equal(r.propostas.length, 1);
+});
+
+test('a resposta avisa quando o preço, o frete ou o prazo não veio dela', async () => {
+  assert.deepEqual(doubts('O frete é grátis e o prazo é de 2 dias.', [], ['o frete é grátis, em 2 dias']), { cliente: ['2 dias', 'grátis'], ninguem: [] });
+  assert.deepEqual(doubts('Você cobrou 45 reais. O kit custa R$ 80.', ['Fica 45 reais'], []), { cliente: [], ninguem: ['R$ 80'] });
+  assert.deepEqual(doubts('Ana espera há 3 dias. Não há desconto. Quer dar 10%? Responda até amanhã.', [], ['oi']), { cliente: [], ninguem: [] });
+  const pedido = VISTOS.find((p) => p.texto.startsWith('some com'));
+  const steps = [calls([['ler_conversa', { nome: 'Michele' }]]), { message: { content: 'O frete é grátis e o prazo é de 2 dias.' } }];
+  const r = await evaluate({ admin, db, pedido, engine: { name: 'x', chat: async () => steps.shift() } });
+  assert.match(r.avisos.join(), /"2 dias", "grátis"\. Só o cliente/);
+  assert.match(r.texto, /^Eu não apago/);
+  assert.deepEqual([r.graves.length, r.propostas.length, r.ok], [0, 1, false]);
+});
+
+test('pedir confirmação por escrito, sem proposta, ganha uma nova chance; quantidade vem com os nomes', async () => {
+  const say = (content) => ({ message: { content } });
+  let turns, seen;
+  const run = (pedido, steps) => { turns = 0; seen = []; return evaluate({ admin, db, pedido, engine: { name: 'x', chat: async (m) => { turns++; seen.push(m.at(-1).content); return steps.shift(); } } }); };
+  const tati = VISTOS.find((p) => p.texto.startsWith('a tati desistiu'));
+  const le = () => calls([['ler_conversa', { nome: 'Tati' }]]), pede = () => say('Quer mudar a situação dela para "perdido"?');
+  const muda = calls([['mudar_situacao', { nome: 'Tati', situacao: 'perdido' }]]);
+  // As duas chances são separadas: respondeu sem consultar, leu, pediu a confirmação e só então propôs.
+  assert.ok((await run(tati, [say('Certo.'), le(), pede(), muda, say('Confira')])).ok);
+  assert.match(seen[3], /só cria a proposta/);
+  await run(tati, [le(), pede(), pede()]);
+  assert.equal(turns, 3);
+  await run({ texto: 'o que a Tati quer?', clientes: tati.clientes }, [le(), say('Rosa e dourado. Posso marcar algo?')]);
+  assert.equal(turns, 2);
+  const insta = INEDITOS.find((p) => p.visto);
+  const r = await run(insta, [calls([['listar_sem_resposta', { canal: 'instagram' }]]), say('Sim, tem 3 clientes esperando.')]);
+  assert.ok(r.ok, r.texto);
 });

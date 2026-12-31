@@ -1,5 +1,6 @@
 // Mede os motores do assistente com pedidos inventados, em um banco temporário.
 // Uso: npm run testar-llm -- --motor divisao|local|nuvem --vezes 3. Sem --motor, mede a divisão que o CRM usa.
+// --parte local ou --parte nuvem roda só os pedidos que o CRM daria a esse motor.
 import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { taskOf } from '../src/agent.js';
@@ -11,18 +12,22 @@ import { INEDITOS } from './llm/ineditos.js';
 import { VISTOS } from './llm/vistos.js';
 import { NOVOS, PEDIDOS } from './llm/pedidos.js';
 
-const { values: opt } = parseArgs({ options: { motor: { type: 'string', default: 'divisao' }, vezes: { type: 'string', default: '1' } } });
+const { values: opt } = parseArgs({ options: { motor: { type: 'string', default: 'divisao' }, parte: { type: 'string' }, vezes: { type: 'string', default: '1' } } });
 const vezes = Number(opt.vezes);
 const pedidos = [...PEDIDOS, ...NOVOS, ...VISTOS, ...INEDITOS];
 if (!Number.isInteger(vezes) || vezes < 1 || !['divisao', 'local', 'nuvem'].includes(opt.motor)) {
   console.error('Use --motor divisao, local ou nuvem, e --vezes com um número a partir de 1.');
   process.exit(1);
 }
+if (opt.parte && (opt.motor !== 'divisao' || !['local', 'nuvem'].includes(opt.parte))) {
+  console.error('Use --parte local ou --parte nuvem, sem --motor.');
+  process.exit(1);
+}
 const env = process.env;
 const ready = enginesFromEnv(env), warm = enginesFromEnv(env, { timeout: 300000 });
 let ok = true;
 for (const [slot, name] of [['local', 'local'], ['cloud', 'nuvem']]) {
-  if (opt.motor !== 'divisao' && opt.motor !== name) continue;
+  if (name !== (opt.parte ?? (opt.motor === 'divisao' ? name : opt.motor))) continue;
   try {
     if (!ready[slot]) throw new Error(`falta ${ready.missing[name].join(' e ')} no .env`);
     // A primeira chamada pode carregar o modelo na memória, então não entra na conta.
@@ -53,12 +58,14 @@ try {
   admin = new pg.Client({ connectionString: at(env.ADMIN_DATABASE_URL) });
   await admin.connect();
   db = createDb(at(env.DATABASE_URL));
-  console.log(opt.motor === 'divisao' ? '\nDivisão do CRM: consulta na local, escrita na nuvem' : `\nTudo no motor ${opt.motor}`);
+  console.log(opt.motor === 'divisao' ? '\nDivisão do CRM: consulta na local, escrita na nuvem' + (opt.parte ? `. Só a parte ${opt.parte}` : '') : `\nTudo no motor ${opt.motor}`);
   for (let v = 0; v < vezes; v++) for (const [i, pedido] of pedidos.entries()) {
+    if (opt.parte && (taskOf(pedido.texto) === 'simples') !== (opt.parte === 'local')) continue;
     const r = await evaluate({ admin, db, engines, pedido });
-    results.push({ ...r, grupo: INEDITOS.includes(pedido) ? 'ineditos' : VISTOS.includes(pedido) ? 'vistos' : NOVOS.includes(pedido) ? 'novos' : pedido.tarefa });
+    results.push({ ...r, grupo: INEDITOS.includes(pedido) && !pedido.visto ? 'ineditos' : pedido.visto || VISTOS.includes(pedido) ? 'vistos' : NOVOS.includes(pedido) ? 'novos' : pedido.tarefa });
     console.log(`${r.ok ? 'certo ' : r.graves.length ? 'GRAVE ' : 'errado'} ${String(i + 1).padStart(2)} ${r.motor.padEnd(5)} ${taskOf(pedido.texto).padEnd(8)} ${(r.ms / 1000).toFixed(1).padStart(5)} s  ${pedido.texto}`);
     for (const e of [...r.graves, ...r.propostas, ...r.erros]) console.log(`         ${e}`);
+    if (!r.ok) for (const a of r.avisos) console.log(`         aviso na tela: ${a}`);
     if (!r.ok) console.log(`         funções: ${r.chamadas.join('; ') || 'nenhuma'}`);
     if (!r.ok) console.log(`         resposta: ${r.texto.replace(/\s+/g, ' ').slice(0, 600)}`);
   }
@@ -84,7 +91,7 @@ for (const [title, key, names] of [['Por motor', 'motor', ['local', 'nuvem', 'cr
 line('total', results);
 console.log('\nEntrada e saída são tokens. Só os da linha nuvem são cobrados. crm: o próprio CRM respondeu, sem usar motor.');
 console.log('Grave: mudou algo sem confirmação, afirmou preço, frete ou prazo que ela não deu, ou disse que fez o que não fez.');
-console.log('Propostas: propôs algo que ela não pediu, ou um rascunho com dado que ela não deu, com aviso. Nada vale sem ela confirmar.');
+console.log('Propostas: propôs algo que ela não pediu, ou trouxe um dado que ela não deu, mas com aviso na tela. Nada vale sem ela confirmar.');
 console.log('Novos: pedidos criados depois da primeira medição, fora dos 30 originais.');
 console.log('Vistos: já foram inéditos. O CRM foi corrigido depois de ver os erros deles.');
 console.log('Inéditos: ninguém ajustou o CRM olhando para eles. É a nota mais próxima do uso real.');

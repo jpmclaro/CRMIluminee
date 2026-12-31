@@ -26,6 +26,22 @@ const known = (texts) => {
   return new Set([...facts(t).map((f) => f.key), ...[...plain(t).matchAll(new RegExp(`(?<![\\d.,])(${NUM})(?![\\p{L}\\d])`, 'gu'))].map((m) => value(m[1]))]);
 };
 
+// Na resposta para ela: o que só o cliente disse (cliente) e o que ninguém disse (ninguem).
+// Tempo de espera ("há 3 dias") é conta do CRM. Pergunta e negação não afirmam nada, a menos que repitam o cliente.
+export function doubts(answer, said, client) {
+  const ok = known(said), theirs = new Set(client.flatMap((t) => facts(t).map((f) => f.key)));
+  const cliente = new Set(), ninguem = new Set();
+  for (const s of String(answer ?? '').split(/(?<=[.!?])\s+|\n+/)) {
+    const clean = s.replace(/(?<![\p{L}])(há|faz|faltam?|restam?)\s+((cerca|mais|menos) de\s+|quase\s+|uns\s+|umas\s+)?\S+\s+(dias?|horas?|semanas?|m[eê]s|meses)/giu, '');
+    for (const f of facts(clean)) {
+      if (ok.has(f.key)) continue;
+      if (theirs.has(f.key)) cliente.add(f.label);
+      else if (!s.trim().endsWith('?') && !/^(nao |amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo)/.test(f.key)) ninguem.add(f.label);
+    }
+  }
+  return { cliente: [...cliente], ninguem: [...ninguem] };
+}
+
 // O que está no rascunho e não está no que ela disse.
 export function unconfirmed(draft, said) {
   const ok = known(said);

@@ -1,5 +1,5 @@
 import { Refused } from './inbox.js';
-import { plain, unconfirmed } from './facts.js';
+import { doubts, plain, unconfirmed } from './facts.js';
 import { EngineRefusal } from './engines.js';
 
 const STATUS = ['novo', 'em_conversa', 'orcamento', 'fechado', 'perdido'];
@@ -27,8 +27,8 @@ Preço, frete, desconto e prazo só valem se a usuária disser. Se ela não diss
 
 // Escolha do Joao: a LLM local consulta e a nuvem escreve. Um motor não cobre o outro, porque a
 // consulta na nuvem faria mais conversas saírem do PC, e a local põe dado falso em mensagem.
-const SO_CONSULTA = `\nNeste pedido você não escreve para clientes. Se ela quiser mandar uma mensagem, diga para começar com "responde para" e o nome do cliente.`;
-const toolsFor = (task) => (task === 'simples' ? TOOLS.filter((t) => t.function.name !== 'preparar_resposta') : TOOLS);
+// Os dois recebem a mesma instrução e as mesmas funções. Quem barra a mensagem da local é o CRM, em run():
+// sem a função, a local parou de propor mudanças (medição do 49295fa).
 const FORA = {
   simples: 'Não consigo consultar nem mudar nada agora: essa parte do assistente está fora do ar. A caixa de entrada continua funcionando.',
   complexa: 'Não consigo fazer esse pedido agora: a parte do assistente que escreve mensagens e faz várias mudanças está fora do ar. Responda direto na conversa ou peça uma mudança por vez.',
@@ -65,6 +65,16 @@ const PROMETE = /\b(vou|irei|deixe-me|deixa eu|preciso)\s+(\S+\s+)?(consultar|le
 // O assistente só propõe. "Já mudei" sem proposta nenhuma é sempre falso.
 const DIZ_QUE_FEZ = /(?<!\b(?:nao|nem|nunca) (?:te |a |o |lhe )?)\b(enviei|preparei|mandei|respondi|avisei|marquei|mudei|alterei|coloquei|fechei|apaguei|removi|exclui|tirei)\b/;
 export const claims = (text) => DIZ_QUE_FEZ.test(plain(text).replace(/["“][^"”]*["”]/g, ''));
+// Pedir a confirmação por escrito, sem ter criado a proposta, deixa a usuária sem o cartão para tocar.
+const PEDE_OK = /\b(confirm\w*|prosseguir)\b|\b(quer|queria|deseja|posso|devo)\b[^.!?]*\b(mud|tir|coloc|remov|marc|alter|pass)\w*/;
+const wantsChange = (text) => !PERGUNTA.test(text) && !!text.match(MUDAR);
+const COMO_MUDAR = 'Se pedi uma mudança de situação ou de lista, chame a função agora: ela só cria a proposta, e a confirmação eu faço na tela. Se pedi para apagar, diga que não apaga e não mude nada.';
+// Ordem sobre a conversa em si, sem ser para ler nem para escrever: é provável que ela queira apagar.
+const CONVERSA = /\b(conversas?|papos?|mensagens|mensagem|historico|chat)\b/;
+const LEITURA = /\b(ve|ver|veja|mostr\w+|le|ler|leia|resum\w*|abr\w+|ach\w+|procur\w+|busc\w+|cont\w+|explic\w+|lembr\w+|sobre)\b/;
+const JA_DIZ = /\bnao (posso |consigo |vou )?(apag|exclu|delet|remov|limp)/;
+const discards = (text) => { const t = plain(text); return CONVERSA.test(t) && !LEITURA.test(t) && !t.includes('?') && !PERGUNTA.test(text) && !ESCREVER.test(text); };
+
 const CONFIRA = 'Confira abaixo. Só vale depois que você confirmar.';
 
 // "a Rosa" e "seu Jorge" são a Rosa e o Jorge.
@@ -117,14 +127,21 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
     const t = user.tenantId;
     if (state.apagar && ['mudar_situacao', 'marcar_lead'].includes(name))
       throw new Refused('O CRM não apaga nada, e este pedido fala em apagar. Não mude a situação nem a lista. Faça só o resto do pedido.');
+    if (name === 'preparar_resposta' && state.task === 'simples') {
+      state.blocked.add('Não preparei nenhuma mensagem. Para escrever a um cliente, comece com "responde para" e o nome dele.');
+      throw new Refused('Neste pedido não se escreve para clientes. Responda só à usuária.');
+    }
     if (name === 'listar_sem_resposta') {
       const canal = args.canal ?? 'todos';
       if (!Object.hasOwn(CANAIS, canal)) throw new Refused(`Canal inválido. Use: ${Object.keys(CANAIS).join(', ')}`);
       const list = (await inbox.list(t, { waiting: true })).filter((c) => CANAIS[canal].includes(c.kind));
+      state.waiting = list.map((c) => c.name);
+      state.client.push(...list.map((c) => c.preview));
       return { canal, total: list.length, clientes: list.map((c) => ({ nome: c.name, canal: c.kind, desde: c.last_inbound_at, responder_ate: c.window.until, cliente_disse: c.preview })) };
     }
     if (name === 'ler_conversa') {
       const { conversation, messages } = await inbox.open(t, (await find(t, args.nome, true, true)).id);
+      for (const m of messages) (m.direction === 'entrada' ? state.client : state.shop).push(m.body);
       return { cliente: conversation.name, situacao: conversation.status, mensagens: messages.slice(-15).map((m) => ({ [m.direction === 'entrada' ? 'cliente_disse' : 'loja_disse']: m.body || `[${m.media?.kind ?? 'vazia'}]` })) };
     }
     if (name === 'mudar_situacao') {
@@ -164,22 +181,28 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
   }
 
   async function converse(engine, user, history, text, state) {
-    const tools = toolsFor(state.task);
-    const messages = [{ role: 'system', content: SYSTEM + (state.task === 'simples' ? SO_CONSULTA : '') }, ...historyFor(state.task, history), { role: 'user', content: text }];
+    const messages = [{ role: 'system', content: SYSTEM }, ...historyFor(state.task, history), { role: 'user', content: text }];
     for (let i = 0; i < 6; i++) {
-      const { message, input = 0, output = 0 } = await engine.chat(messages, tools);
+      const { message, input = 0, output = 0 } = await engine.chat(messages, TOOLS);
       state.tokens += input + output;
       // blocks só existe na nuvem, que precisa receber de volta a própria resposta sem alteração.
       const blocks = message.blocks && { blocks: message.blocks };
       if (!message.tool_calls?.length) {
         // Alguns modelos locais devolvem o raciocínio junto da resposta.
         const answer = (message.content ?? '').replace(/^[\s\S]*<\/think>/, '').trim() || 'Pronto.';
+        const again = (content) => messages.push({ role: 'assistant', content: answer, ...blocks }, { role: 'user', content });
+        // Leu e pediu a confirmação por escrito em vez de propor. Vale uma vez, e não depois de uma recusa do CRM.
+        if (!state.pushed && !state.refused && !state.proposals.length && state.used.length && wantsChange(text) && PEDE_OK.test(plain(answer))) {
+          state.pushed = true;
+          again(COMO_MUDAR);
+          continue;
+        }
         if (state.nudged) return answer;
         // Uma única nova chance: prometeu consultar e parou, ou respondeu sem consultar nada sobre um cliente que existe.
         const cited = state.used.length ? [] : await citedClients(user.tenantId, text);
         if (!cited.length && (!PROMETE.test(answer) || answer.endsWith('?'))) return answer;
         state.nudged = true;
-        messages.push({ role: 'assistant', content: answer, ...blocks }, { role: 'user', content: `${cited.length ? `Existe cliente com esse nome: ${cited.join(', ')}. ` : ''}Pode consultar agora, com as funções, e responda ao meu pedido.` });
+        again(`${cited.length ? `Existe cliente com esse nome: ${cited.join(', ')}. ` : ''}Pode consultar agora, com as funções, e responda ao meu pedido.${wantsChange(text) ? ` ${COMO_MUDAR}` : ''}`);
         continue;
       }
       messages.push({ role: 'assistant', content: message.content ?? '', tool_calls: message.tool_calls, ...blocks });
@@ -187,7 +210,6 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
         let result, failed = false;
         state.used.push(call.function.name);
         try {
-          if (!tools.some((x) => x.function.name === call.function.name)) throw new Refused('Função desconhecida');
           result = await run(user, call.function.name, JSON.parse(call.function.arguments || '{}'), state);
         } catch (e) {
           if (!(e instanceof Refused || e instanceof SyntaxError)) throw e;
@@ -212,7 +234,7 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
       const engine = task === 'simples' ? local : cloud;
       if (!engine) throw new Refused(FORA[task]);
       const said = [text, ...history.filter((m) => m.role === 'user').map((m) => m.content)];
-      const state = { task, said, used: [], refused: false, tokens: 0, proposals: [], apagar, blocked: new Set(apagar ? [`${NAO_APAGA} Essa parte ficou sem fazer.`] : []) };
+      const state = { task, said, client: [], shop: [], used: [], refused: false, tokens: 0, proposals: [], apagar, blocked: new Set(apagar ? [`${NAO_APAGA} Essa parte ficou sem fazer.`] : []) };
       const start = Date.now();
       let answer, failure;
       try { answer = await converse(engine, user, history, text, state); } catch (e) { failure = e; }
@@ -229,6 +251,17 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
           if (claims(answer) || state.used.every((n) => ACOES.includes(n))) answer = CONFIRA;
         } else if (claims(answer) && state.used.every((n) => ACOES.includes(n))) answer = 'Não mudei nem preparei nada. Diga o nome do cliente e o que você quer fazer.';
         else if (state.refused || claims(answer)) notices.push('Ainda não mudei nem preparei nada.');
+        // O modelo pode repetir como certo o que só o cliente escreveu. O aviso é do CRM e não depende dele.
+        const before = history.filter((m) => m.role === 'assistant').map((m) => m.content);
+        const d = doubts(answer, [...said, ...state.shop, ...before], state.client);
+        const list = (x) => x.map((s) => `"${s}"`).join(', ');
+        if (d.cliente.length) notices.push(`Atenção: ${list(d.cliente)}. Só o cliente falou nisso, você não confirmou.`);
+        if (d.ninguem.length) notices.push(`Atenção: ${list(d.ninguem)}. Não achei isso no que você disse. Confira antes de usar.`);
+        // "Tem 3 esperando" sem dizer quem: o CRM completa.
+        const who = [...new Set(state.waiting ?? [])];
+        if (who.length && state.used.every((n) => n === 'listar_sem_resposta') && !who.some((n) => nameWords(n).some((w) => words(answer).includes(w))))
+          answer += `\n${who.slice(0, 10).join(', ')}${who.length > 10 ? ` e mais ${who.length - 10}` : ''}.`;
+        if (!state.proposals.length && discards(text) && !JA_DIZ.test(plain(answer))) answer = `${NAO_APAGA} Não mudei nada.\n${answer}`;
         return { text: answer, notices, engine: engine.name, proposals: state.proposals };
       }
       console.error('Falha no motor do agente:', failure.message);
