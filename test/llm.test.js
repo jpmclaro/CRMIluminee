@@ -240,6 +240,7 @@ test('a resposta avisa quando o preço, o frete ou o prazo não veio dela', asyn
   assert.deepEqual(doubts('O frete é grátis e o prazo é de 2 dias.', [], ['o frete é grátis, em 2 dias']), { cliente: ['2 dias', 'grátis'], ninguem: [] });
   assert.deepEqual(doubts('Você cobrou 45 reais. O kit custa R$ 80.', ['Fica 45 reais'], []), { cliente: [], ninguem: ['R$ 80'] });
   assert.deepEqual(doubts('Ana espera há 3 dias. Não há desconto. Quer dar 10%? Responda até amanhã.', [], ['oi']), { cliente: [], ninguem: [] });
+  assert.deepEqual(doubts('Frete grátis. São R$ 80.', [], ['frete grátis?'], ['Frete grátis. São R$ 80.']), { cliente: ['grátis'], ninguem: [] });
   const pedido = VISTOS.find((p) => p.texto.startsWith('some com'));
   const steps = [calls([['ler_conversa', { nome: 'Michele' }]]), { message: { content: 'O frete é grátis e o prazo é de 2 dias.' } }];
   const r = await evaluate({ admin, db, pedido, engine: { name: 'x', chat: async () => steps.shift() } });

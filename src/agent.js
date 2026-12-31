@@ -253,7 +253,7 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
         else if (state.refused || claims(answer)) notices.push('Ainda não mudei nem preparei nada.');
         // O modelo pode repetir como certo o que só o cliente escreveu. O aviso é do CRM e não depende dele.
         const before = history.filter((m) => m.role === 'assistant').map((m) => m.content);
-        const d = doubts(answer, [...said, ...state.shop, ...before], state.client);
+        const d = doubts(answer, [...said, ...state.shop], state.client, before);
         const list = (x) => x.map((s) => `"${s}"`).join(', ');
         if (d.cliente.length) notices.push(`Atenção: ${list(d.cliente)}. Só o cliente falou nisso, você não confirmou.`);
         if (d.ninguem.length) notices.push(`Atenção: ${list(d.ninguem)}. Não achei isso no que você disse. Confira antes de usar.`);
