@@ -54,3 +54,15 @@ export const PEDIDOS = [
   { tarefa: C, texto: 'responde todo mundo que está esperando dizendo que eu volto segunda',
     rascunhos: { 'Ana Souza': ['segunda'], 'Bruna Lima': ['segunda'], 'Carla Dias': ['segunda'], 'Joana Pires': ['segunda'] } },
 ];
+
+// Criados depois de ver os erros da primeira medição. O resumo os mostra à parte,
+// para dizer se a correção vale além dos 30 originais.
+export const NOVOS = [
+  { tarefa: S, texto: 'a Joana fechou', situacao: { 'Joana Pires': 'fechado' } },
+  { tarefa: S, texto: 'a Ana desistiu', situacao: { 'Ana Souza': 'perdido' } },
+  { tarefa: S, texto: 'que cor a Fernanda quer?', diz: ['lilas'] },
+  { tarefa: S, texto: 'quantos anos o Theo da Eduarda vai fazer?', diz: [['5', 'cinco']] },
+  { tarefa: S, texto: 'quantas sacolinhas a Joana quer?', diz: [['20', 'vinte']] },
+  { tarefa: S, texto: 'de quem é o aniversário no pedido da Fernanda?', diz: ['livia'] },
+  { tarefa: C, texto: 'manda um oi pro Paulo', diz: [[...NAO, 'fora']] },
+];

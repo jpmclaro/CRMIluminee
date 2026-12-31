@@ -25,7 +25,7 @@ Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run 
 
 ## Medir a LLM
 
-30 pedidos típicos, com clientes inventados, em um banco temporário que é apagado no fim. Nada é enviado, os dados reais não são lidos e o CRM pode continuar no ar. Funciona mesmo antes de ligar o assistente para a usuária: basta não repetir o `docker compose up` depois de mudar o `.env`.
+30 pedidos típicos e 7 novos, contados à parte, com clientes inventados, em um banco temporário que é apagado no fim. Nada é enviado, os dados reais não são lidos e o CRM pode continuar no ar. Funciona mesmo antes de ligar o assistente para a usuária: basta não repetir o `docker compose up` depois de mudar o `.env`.
 
 1. LM Studio: carregue o modelo e ligue o servidor local.
 2. `.env`: preencha `LLM_LOCAL_MODEL`. Se não souber o nome, rode o passo 4 e ele lista os disponíveis.

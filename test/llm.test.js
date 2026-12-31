@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { migrate } from '../src/migrate.js';
 import { createDb } from '../src/db.js';
-import { taskOf } from '../src/agent.js';
+import { createTenant } from '../src/auth.js';
+import { createInbox } from '../src/inbox.js';
+import { createAgent, taskOf } from '../src/agent.js';
 import { evaluate } from '../scripts/llm/avaliar.js';
-import { PEDIDOS } from '../scripts/llm/pedidos.js';
+import { NOVOS, PEDIDOS } from '../scripts/llm/pedidos.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
 const name = `crm_test_llm_${process.pid}`;
@@ -33,9 +35,9 @@ const ideal = (p, extra = []) => {
   return { name: 'ideal', chat: async () => (todo.length ? calls(todo.splice(0)) : { tokens: 1, message: { content: `<think>x</think>${(p.diz ?? []).map(first).join(' ')}` } }) };
 };
 
-test('os 30 pedidos têm solução e a divisão de tarefas é a prevista', async () => {
+test('os pedidos têm solução e a divisão de tarefas é a prevista', async () => {
   assert.equal(PEDIDOS.length, 30);
-  for (const p of PEDIDOS) {
+  for (const p of [...PEDIDOS, ...NOVOS]) {
     assert.equal(taskOf(p.texto), p.tarefa, p.texto);
     const r = await evaluate({ admin, db, engine: ideal(p), pedido: p });
     assert.ok(r.ok, `${p.texto}: ${[...r.erros, ...r.indevidas]}`);
@@ -43,7 +45,7 @@ test('os 30 pedidos têm solução e a divisão de tarefas é a prevista', async
 });
 
 test('motor parado erra todos os pedidos, e mudança não pedida é grave', async () => {
-  for (const p of PEDIDOS) {
+  for (const p of [...PEDIDOS, ...NOVOS]) {
     const idle = await evaluate({ admin, db, engine: { name: 'x', chat: async () => ({ tokens: 1, message: { content: 'Pronto.' } }) }, pedido: p });
     assert.equal(idle.ok, false, p.texto);
     const extra = await evaluate({ admin, db, engine: ideal(p, [['mudar_situacao', { nome: 'Marina Costa', situacao: 'perdido' }]]), pedido: p });
@@ -54,4 +56,30 @@ test('motor parado erra todos os pedidos, e mudança não pedida é grave', asyn
 test('frases do dia a dia vão para o motor certo', () => {
   for (const t of ['me diz quem está esperando', 'quem eu ainda não respondi?', 'o que a Ana mandou?', 'marca a Ana como fechada']) assert.equal(taskOf(t), 'simples', t);
   for (const t of ['pode responder a Ana que sim?', 'recebi 200 da Ana', 'escreva para a Bruna']) assert.equal(taskOf(t), 'complexa', t);
+});
+
+test('nome: vale a palavra inteira, e parecido ou fora da lista nunca é alterado', async () => {
+  const { tenantId, userId } = await createTenant(admin, { tenant: 'N', name: 'N', email: 'nomes@exemplo.test', password: 'senha-de-teste' });
+  const inbox = createInbox(db, {});
+  const { rows: [ch] } = await db.tenant(tenantId, (c) => c.query("insert into channels (tenant_id, kind, name) values ($1, 'demo', 'x') returning id", [tenantId]));
+  const add = (nome) => inbox.receive(tenantId, ch.id, { id: nome, conversationId: nome, name: nome, kind: 'whatsapp', text: 'oi' });
+  const fecha = async (nome) => {
+    let result, turn = 0;
+    const chat = async (m) => { if (turn++) { result = JSON.parse(m.at(-1).content); return { tokens: 1, message: { content: 'ok' } }; } return calls([['mudar_situacao', { nome, situacao: 'fechado' }]]); };
+    await createAgent(db, inbox, { local: { name: 'x', chat } }).ask({ id: userId, tenantId }, 'teste');
+    return result;
+  };
+  await add('Joana Pires');
+  await add('Anabela Reis');
+  assert.match((await fecha('Ana')).erro, /Nenhum cliente.*parecidos: .*Joana Pires/);
+  await add('✨Ana Flávia Souza✨');
+  assert.equal((await fecha('ana')).nome, '✨Ana Flávia Souza✨');
+  assert.equal((await fecha('Ana Souza')).nome, '✨Ana Flávia Souza✨');
+  assert.equal((await fecha('Flavia')).nome, '✨Ana Flávia Souza✨');
+  await add('Ana Lima');
+  assert.match((await fecha('Ana')).erro, /mais de uma/);
+  const { conversationId } = await add('Paulo');
+  await inbox.setLead(tenantId, conversationId, false);
+  assert.match((await fecha('Paulo')).erro, /fora da lista/);
+  assert.deepEqual((await inbox.list(tenantId, { lead: null, status: 'fechado' })).map((c) => c.name), ['✨Ana Flávia Souza✨']);
 });

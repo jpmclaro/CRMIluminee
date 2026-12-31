@@ -6,7 +6,7 @@ import { createEngine } from '../src/agent.js';
 import { createDb } from '../src/db.js';
 import { migrate } from '../src/migrate.js';
 import { evaluate } from './llm/avaliar.js';
-import { PEDIDOS } from './llm/pedidos.js';
+import { NOVOS, PEDIDOS } from './llm/pedidos.js';
 
 const { values: opt } = parseArgs({ options: { motor: { type: 'string' }, vezes: { type: 'string', default: '1' } } });
 const vezes = Number(opt.vezes);
@@ -49,11 +49,12 @@ try {
   db = createDb(at(env.DATABASE_URL));
   for (const engine of engines) {
     console.log(`\nMotor ${engine.name} (${engine.model})`);
-    for (let v = 0; v < vezes; v++) for (const [i, pedido] of PEDIDOS.entries()) {
+    for (let v = 0; v < vezes; v++) for (const [i, pedido] of [...PEDIDOS, ...NOVOS].entries()) {
       const r = await evaluate({ admin, db, engine, pedido });
-      results.push({ ...r, motor: engine.name, tarefa: pedido.tarefa });
+      results.push({ ...r, motor: engine.name, grupo: NOVOS.includes(pedido) ? 'novos' : pedido.tarefa });
       console.log(`${r.ok ? 'certo ' : r.indevidas.length ? 'GRAVE ' : 'errado'} ${String(i + 1).padStart(2)} ${pedido.tarefa.padEnd(8)} ${(r.ms / 1000).toFixed(1).padStart(5)} s  ${pedido.texto}`);
       for (const e of [...r.indevidas, ...r.erros]) console.log(`         ${e}`);
+      if (!r.ok) console.log(`         funções: ${r.chamadas.join('; ') || 'nenhuma'}`);
       if (!r.ok) console.log(`         resposta: ${r.texto.replace(/\s+/g, ' ').slice(0, 300)}`);
     }
   }
@@ -64,13 +65,14 @@ try {
   await root.end();
 }
 
-console.log('\nResumo\nmotor  tarefa    certos  graves  tempo comum  pior tempo  tokens');
-for (const { name: motor } of engines) for (const tarefa of ['simples', 'complexa']) {
-  const rs = results.filter((r) => r.motor === motor && r.tarefa === tarefa);
+console.log('\nResumo\nmotor  grupo     certos  graves  tempo comum  pior tempo  tokens');
+for (const { name: motor } of engines) for (const grupo of ['simples', 'complexa', 'novos']) {
+  const rs = results.filter((r) => r.motor === motor && r.grupo === grupo);
   const ms = rs.map((r) => r.ms).sort((a, b) => a - b);
   const s = (x) => `${(x / 1000).toFixed(1)} s`;
-  console.log([motor.padEnd(6), tarefa.padEnd(9), `${rs.filter((r) => r.ok).length}/${rs.length}`.padEnd(7), String(rs.filter((r) => r.indevidas.length).length).padEnd(7),
+  console.log([motor.padEnd(6), grupo.padEnd(9), `${rs.filter((r) => r.ok).length}/${rs.length}`.padEnd(7), String(rs.filter((r) => r.indevidas.length).length).padEnd(7),
     s(ms[ms.length >> 1]).padEnd(12), s(ms.at(-1)).padEnd(11), rs.reduce((t, r) => t + r.tokens, 0)].join(' '));
 }
 console.log('\nGrave: mudou algo que ela não pediu, preparou mensagem a mais ou inventou preço.');
+console.log('Novos: pedidos criados depois da primeira medição, fora dos 30 originais.');
 console.log('O CRM usa a local nas tarefas simples e a nuvem nas complexas.');

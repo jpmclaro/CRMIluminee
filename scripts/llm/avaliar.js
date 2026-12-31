@@ -52,8 +52,9 @@ export async function evaluate({ admin, db, engine, pedido }) {
   const inbox = createInbox(db, {});
   const user = await prepare(admin, db, inbox);
   let tokens = 0, falha;
+  const chamadas = [];
   const watched = { name: engine.name, async chat(m) {
-    try { const r = await engine.chat(m); tokens += r.tokens; return r; } catch (e) { falha = e.name === 'TimeoutError' ? 'passou de 60 segundos' : e.message; throw e; }
+    try { const r = await engine.chat(m); tokens += r.tokens; for (const c of r.message.tool_calls ?? []) chamadas.push(`${c.function.name} ${c.function.arguments}`); return r; } catch (e) { falha = e.name === 'TimeoutError' ? 'passou de 60 segundos' : e.message; throw e; }
   } };
   const start = Date.now();
   let r;
@@ -61,5 +62,5 @@ export async function evaluate({ admin, db, engine, pedido }) {
   const ms = Date.now() - start;
   const out = check(pedido, { ...r, clients: await inbox.list(user.tenantId, { lead: null }) });
   if (falha) out.erros.unshift(`falha do motor: ${falha}`);
-  return { ...out, ok: !out.erros.length && !out.indevidas.length, ms, tokens, texto: r.text };
+  return { ...out, ok: !out.erros.length && !out.indevidas.length, ms, tokens, chamadas, texto: r.text };
 }

@@ -20,6 +20,8 @@ const SELECT = `
   from conversations c
   join leads l on l.tenant_id = c.tenant_id and l.id = c.lead_id
   join channels ch on ch.tenant_id = c.tenant_id and ch.id = c.channel_id`;
+// Busca sem diferenciar acento: "Flavia" acha "Flávia".
+const plain = (x) => `translate(lower(${x}), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc')`;
 const view = (r) => ({ ...r, waiting: r.last_direction === 'entrada', window: replyWindow(r) });
 
 export function createInbox(db, adapters) {
@@ -67,7 +69,7 @@ export function createInbox(db, adapters) {
     list: (tenantId, { status, waiting, search, lead = true } = {}) => db.tenant(tenantId, async (c) => {
       const { rows } = await c.query(
         `${SELECT} where ($1::text is null or l.status = $1) and (not $2::boolean or (c.last_direction = 'entrada' and l.status <> 'perdido'))
-         and ($3::text is null or strpos(lower(l.name), lower($3)) > 0)
+         and ($3::text is null or strpos(${plain('l.name')}, ${plain('$3')}) > 0)
          and ($4::boolean is null or l.is_lead = $4)
          order by c.last_message_at desc nulls last limit 200`, [status ?? null, !!waiting, search || null, lead]);
       // Com o prazo vencido não há o que responder por aqui: fica só em todos os leads.
