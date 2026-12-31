@@ -27,11 +27,18 @@ const PERGUNTA = /^\s*(quem|qual|quais|quant[oa]s?|quando|o que|tem algu[eé]m)(
 const ESCREVER = /\b(respond(a|e|er)|mand(a|e|ar)|envi(a|e|ar)|escrev(a|e|er)|avis(a|e|ar)|dig[ao]|diz|dizer|fal(a|e|ar)|pergunt(a|e|ar)|agrade[cç](a|e|er)|prepar(a|e|ar))\b/i;
 const DINHEIRO = /\b(recebi|paguei|pagou|gastei|comprei|vendi|lan[cç](a|e|ar))\b/i;
 const MUDAR = /\b(marc(a|ar|que)|mud(a|e|ar)|coloc(a|ar|que)|pass(a|e|ar)|tir(a|e|ar)|bot(a|e|ar)|fech(a|e|ar|ou)|desistiu)\b/gi;
+// O assistente não apaga nada, e "apagar" não pode virar mudança de situação nem saída da lista.
+const APAGAR = /\b(apag(a|ue|uem)|exclu(i|a)|delet(a|e)|elimin(a|e)|((pode|poderia|quero|queria|preciso|vamos|consegue|d[aá] p(ra|ara)) |^\s*)(apagar|excluir|deletar|eliminar))\b|\b(remov(a|e|er)|tir(a|e|ar)|limp(a|e|ar)) (a|as|o|os|essas?|esses?|todas as|todo o) (conversas?|mensage(m|ns)|hist[oó]rico)\b/i;
+const NAO_APAGA = 'Eu não apago conversas, mensagens nem clientes.';
+export const asksDelete = (text) => !PERGUNTA.test(text) && APAGAR.test(text);
 export function taskOf(text) {
   const t = text.replace(/\bme (diz|diga|fala|fale|manda|mande|avisa|avise)\b/gi, '');
   if (PERGUNTA.test(t)) return 'simples';
   return ESCREVER.test(t) || DINHEIRO.test(t) || (t.match(MUDAR)?.length ?? 0) > 1 ? 'complexa' : 'simples';
 }
+
+// "Vou consultar agora" sem consultar deixa a usuária esperando por nada.
+const PROMETE = /\b(vou|irei|deixe-me|deixa eu|preciso)\s+(\S+\s+)?(consultar|ler|verificar|buscar|procurar|checar|olhar|ver|conferir)\b/i;
 
 // Qualquer servidor compatível com a API de chat da OpenAI, como o LM Studio.
 // raciocinio vira reasoning_effort, que nem todo serviço aceita: só é enviado quando definido.
@@ -90,6 +97,8 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
 
   async function run(user, name, args, state) {
     const t = user.tenantId;
+    if (state.apagar && ['mudar_situacao', 'marcar_lead'].includes(name))
+      throw new Refused('O CRM não apaga nada, e este pedido fala em apagar. Não mude a situação nem a lista. Faça só o resto do pedido.');
     if (name === 'listar_sem_resposta') {
       const canal = args.canal ?? 'todos';
       if (!CANAIS.includes(canal)) throw new Refused(`Canal inválido. Use: ${CANAIS.join(', ')}`);
@@ -138,7 +147,11 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
       state.tokens += tokens;
       if (!message.tool_calls?.length) {
         // Alguns modelos locais devolvem o raciocínio junto da resposta.
-        return (message.content ?? '').replace(/^[\s\S]*<\/think>/, '').trim() || 'Pronto.';
+        const answer = (message.content ?? '').replace(/^[\s\S]*<\/think>/, '').trim() || 'Pronto.';
+        if (state.nudged || messages.at(-1).role === 'tool' || !PROMETE.test(answer) || answer.endsWith('?')) return answer;
+        state.nudged = true;
+        messages.push({ role: 'assistant', content: answer }, { role: 'user', content: 'Pode consultar agora, com as funções, e me dê a resposta.' });
+        continue;
       }
       messages.push({ role: 'assistant', content: message.content ?? '', tool_calls: message.tool_calls });
       for (const call of message.tool_calls) {
@@ -158,11 +171,15 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
 
   return {
     async ask(user, text, history = []) {
+      const apagar = asksDelete(text);
+      // Se é só isso, a resposta é sempre a mesma e não passa pelo modelo.
+      if (apagar && !ESCREVER.test(text))
+        return { text: `${NAO_APAGA} Não mudei nada. Se o contato não é cliente, abra a conversa e desmarque "É lead". Se a pessoa desistiu, me diga que ela desistiu.`, notices: [], engine: 'crm', proposals: [] };
       const task = taskOf(text);
       const engines = (task === 'simples' ? [local, cloud] : [cloud, local]).filter(Boolean);
       if (!engines.length) throw new Refused('O assistente ainda não foi ligado. Fale com quem instalou o CRM.');
       for (const engine of engines) {
-        const state = { changed: false, refused: false, tokens: 0, proposals: [], blocked: new Set() };
+        const state = { changed: false, refused: false, tokens: 0, proposals: [], apagar, blocked: new Set(apagar ? [`${NAO_APAGA} Essa parte ficou sem fazer.`] : []) };
         const start = Date.now();
         let answer, failure;
         try { answer = await converse(engine, user, history, text, state); } catch (e) { failure = e; }

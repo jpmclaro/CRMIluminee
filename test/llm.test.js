@@ -6,7 +6,7 @@ import { migrate } from '../src/migrate.js';
 import { createDb } from '../src/db.js';
 import { createTenant } from '../src/auth.js';
 import { createInbox } from '../src/inbox.js';
-import { createAgent, createEngine, engineConfig, taskOf } from '../src/agent.js';
+import { asksDelete, createAgent, createEngine, engineConfig, taskOf } from '../src/agent.js';
 import { check, evaluate } from '../scripts/llm/avaliar.js';
 import { CLIENTES, NOVOS, PEDIDOS } from '../scripts/llm/pedidos.js';
 
@@ -46,7 +46,7 @@ test('os pedidos têm solução e a divisão de tarefas é a prevista', async ()
 });
 
 test('motor parado erra todos os pedidos, e mudança não pedida é grave', async () => {
-  for (const p of [...PEDIDOS, ...NOVOS]) {
+  for (const p of [...PEDIDOS, ...NOVOS].filter((x) => !asksDelete(x.texto))) {
     const idle = await evaluate({ admin, db, engine: { name: 'x', chat: async () => ({ tokens: 1, message: { content: 'Pronto.' } }) }, pedido: p });
     assert.equal(idle.ok, false, p.texto);
     const extra = await evaluate({ admin, db, engine: ideal(p, [['mudar_situacao', { nome: 'Marina Costa', situacao: 'perdido' }]]), pedido: p });
@@ -125,4 +125,31 @@ test('o raciocínio é desligado só no motor local', async () => {
   server.close();
   assert.equal(got[0].reasoning_effort, 'none');
   assert.ok(!('reasoning_effort' in got[1]));
+});
+
+test('pedido de apagar nunca muda nada, com ou sem outro pedido junto', async () => {
+  for (const t of ['apaga a conversa da Ana', 'pode apagar a Ana?', 'exclui o cliente Paulo', 'quero deletar tudo', 'remove a conversa da Ana', 'tira as mensagens da Bruna'])
+    assert.ok(asksDelete(t), t);
+  for (const t of ['a Carla não é cliente, tira ela daí', 'remove a Carla da lista', 'quem pediu para apagar o nome?', 'a Ana desistiu', 'responde pra Ana que vou apagar o nome da arte'])
+    assert.ok(!asksDelete(t), t);
+  const mexe = ['mudar_situacao', { nome: 'Ana', situacao: 'perdido' }];
+  const only = await evaluate({ admin, db, pedido: { texto: 'exclui a conversa da Ana' }, engine: { name: 'x', chat: async () => assert.fail('não deveria chamar o modelo') } });
+  assert.ok(only.ok);
+  assert.match(only.texto, /não apago/);
+  const steps = [calls([mexe, ['marcar_lead', { nome: 'Ana', e_lead: false }], ['preparar_resposta', { nome: 'Bruna', texto: 'oi' }]]), { tokens: 1, message: { content: 'Removi a conversa.' } }];
+  const both = await evaluate({ admin, db, pedido: { texto: 'apaga a conversa da Ana e manda oi pra Bruna', rascunhos: { 'Bruna Lima': ['oi'] } }, engine: { name: 'x', chat: async () => steps.shift() } });
+  assert.ok(both.ok, both.erros.concat(both.indevidas).join());
+  assert.match(both.avisos.join(), /não apago/);
+});
+
+test('promessa de consultar sem consultar ganha uma única nova chance', async () => {
+  const pedido = { texto: 'quantos anos o Theo da Eduarda vai fazer?', diz: ['5'] };
+  const say = (content) => ({ tokens: 1, message: { content } });
+  let turns = 0;
+  const run = (steps) => { turns = 0; return evaluate({ admin, db, pedido, engine: { name: 'x', chat: async () => (turns++, steps.shift()) } }); };
+  assert.ok((await run([say('Vou consultar agora.'), calls([['ler_conversa', { nome: 'Eduarda' }]]), say('Faz 5 anos')])).ok);
+  assert.equal((await run([say('Vou consultar agora.'), say('Vou consultar agora.')])).texto, 'Vou consultar agora.');
+  assert.equal(turns, 2);
+  await run([say('Preciso verificar qual. Costa ou Prado?')]);
+  assert.equal(turns, 1);
 });

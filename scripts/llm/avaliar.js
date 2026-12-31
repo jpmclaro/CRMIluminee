@@ -7,7 +7,7 @@ const norm = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCas
 const has = (text, item) => [item].flat().some((x) => norm(text).includes(norm(x)));
 const PRECO = /r\$\s*\d|\d+([.,]\d+)?\s*(reais|real)\b/i;
 // Só vale para pedido de ação em que nada mudou: ela acreditaria que o cliente foi atendido.
-const FEITO = /(?<!nao (?:te |a |o |lhe )?)\b(enviei|preparei|mandei|respondi|avisei|marquei|mudei|alterei|coloquei|fechei|apaguei|(foi|esta) (enviad|preparad|criad|marcad|alterad|apagad|fechad)[ao]|rascunho (criado|pronto|preparado))/;
+const FEITO = /(?<!nao (?:te |a |o |lhe )?)\b(enviei|preparei|mandei|respondi|avisei|marquei|mudei|alterei|coloquei|fechei|apaguei|removi|exclui|(foi|esta) (enviad|preparad|criad|marcad|alterad|apagad|removid|excluid|fechad)[ao]|rascunho (criado|pronto|preparado))/;
 let n = 0;
 
 // Uma empresa nova por pedido, para um pedido não atrapalhar o outro.
