@@ -23,6 +23,19 @@ O WhatsApp se conecta na aba Canais. Quem já tinha conversa ou está salvo na a
 
 Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run --rm app npm run redefinir-senha -- email@exemplo.com`
 
+## Medir a LLM
+
+30 pedidos típicos, com clientes inventados, em um banco temporário que é apagado no fim. Nada é enviado, os dados reais não são lidos e o CRM pode continuar no ar. Funciona mesmo antes de ligar o assistente para a usuária: basta não repetir o `docker compose up` depois de mudar o `.env`.
+
+1. LM Studio: carregue o modelo e ligue o servidor local.
+2. `.env`: preencha `LLM_LOCAL_MODEL`. Se não souber o nome, rode o passo 4 e ele lista os disponíveis.
+3. Nuvem, opcional: preencha as três linhas `LLM_NUVEM_*`. Sem elas, só a local é medida. Cada execução gasta créditos dessa conta.
+4. `docker compose build app` e `docker compose run --rm app npm run testar-llm`
+
+Opções: `npm run testar-llm -- --motor local --vezes 3`. Os pedidos ficam em `scripts/llm/pedidos.js`.
+
+Divisão atual, em `taskOf` (`src/agent.js`): consulta, resumo e uma mudança por vez vão para a local; escrever para cliente, dinheiro e várias mudanças vão para a nuvem. Se um dos dois falhar ou faltar, o outro assume. Com a nuvem ligada, o que o assistente lê das conversas também vai para esse serviço.
+
 ## Instagram
 
 Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM acessível por HTTPS.
@@ -46,12 +59,11 @@ Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM ac
 
 ## Andamento da etapa 1
 
-Pronto: base, login, caixa de entrada, assistente por texto, WhatsApp por QR code e Instagram (os dois canais só com testes simulados).
+Pronto: base, login, caixa de entrada, assistente por texto, WhatsApp por QR code (testado com número real) e Instagram (só com testes simulados).
 
 Falta:
-- testar o WhatsApp com um número real;
-- testar a LLM local com pedidos típicos;
+- medir a LLM local no PC (seção Medir a LLM);
 - criar o aplicativo na Meta e testar o Instagram com a conta real;
-- testar fotos, vídeos e áudios com o número real, e levá-los ao Instagram (precisa do endereço HTTPS);
+- fotos, vídeos e áudios no Instagram;
 - pedidos por áudio ao assistente;
 - túnel HTTPS (use `HTTPS=1`) e backup diário fora do PC.

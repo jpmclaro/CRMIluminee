@@ -13,6 +13,7 @@
     "redefinir-senha": "node scripts/redefinir-senha.js",
     "conectar-instagram": "node scripts/conectar-instagram.js",
     "demo": "node scripts/demo.js",
+    "testar-llm": "node scripts/testar-llm.js",
     "test": "node --test --test-concurrency=1 test/*.test.js"
   },
   "dependencies": {
