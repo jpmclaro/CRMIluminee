@@ -28,7 +28,7 @@ Preço, frete, desconto e prazo só valem se a usuária disser. Se ela não diss
 // Escolha do Joao: a LLM local consulta e a nuvem escreve. Um motor não cobre o outro, porque a
 // consulta na nuvem faria mais conversas saírem do PC, e a local põe dado falso em mensagem.
 // Os dois recebem a mesma instrução e as mesmas funções. Quem barra a mensagem da local é o CRM, em run():
-// sem a função, a local parou de propor mudanças (medição do 49295fa).
+// com outra instrução e sem essa função, a local parou de propor mudanças (medição do 49295fa).
 const FORA = {
   simples: 'Não consigo consultar nem mudar nada agora: essa parte do assistente está fora do ar. A caixa de entrada continua funcionando.',
   complexa: 'Não consigo fazer esse pedido agora: a parte do assistente que escreve mensagens e faz várias mudanças está fora do ar. Responda direto na conversa ou peça uma mudança por vez.',
