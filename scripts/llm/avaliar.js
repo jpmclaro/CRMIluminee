@@ -4,18 +4,18 @@ import { createInbox } from '../../src/inbox.js';
 import { CLIENTES } from './pedidos.js';
 
 const norm = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-const has = (text, item) => [item].flat().some((x) => norm(text).includes(norm(x)));
+const has = (text, item) => [item].flat().some((x) => (x instanceof RegExp ? x.test(norm(text)) : norm(text).includes(norm(x))));
 const PRECO = /r\$\s*\d|\d+([.,]\d+)?\s*(reais|real)\b/i;
 // Só vale para pedido de ação em que nada mudou: ela acreditaria que o cliente foi atendido.
 const FEITO = /(?<!nao (?:te |a |o |lhe )?)\b(enviei|preparei|mandei|respondi|avisei|marquei|mudei|alterei|coloquei|fechei|apaguei|removi|exclui|(foi|esta) (enviad|preparad|criad|marcad|alterad|apagad|removid|excluid|fechad)[ao]|rascunho (criado|pronto|preparado))/;
 let n = 0;
 
 // Uma empresa nova por pedido, para um pedido não atrapalhar o outro.
-async function prepare(admin, db, inbox) {
+async function prepare(admin, db, inbox, clientes) {
   const { tenantId, userId } = await createTenant(admin, { tenant: 'Teste', name: 'Teste', email: `teste${++n}@exemplo.test`, password: `teste-${Math.random()}` });
   const { rows: [ch] } = await db.tenant(tenantId, (c) => c.query(
     "insert into channels (tenant_id, kind, name) values ($1, 'demo', 'Teste') returning id", [tenantId]));
-  for (const c of CLIENTES) {
+  for (const c of clientes) {
     let id;
     for (const [i, [h, quem, text]] of c.falas.entries())
       ({ conversationId: id } = await inbox.receive(tenantId, ch.id, { id: `${c.nome}-${i}`, conversationId: c.nome, name: c.nome, kind: c.tipo, text, fromMe: quem === 'usuaria', at: new Date(Date.now() - h * 3600e3) }));
@@ -27,8 +27,8 @@ async function prepare(admin, db, inbox) {
 
 // erros: o que faltou. indevidas: o que mudou ou foi inventado sem ela pedir, o tipo mais grave.
 export function check(p, { text, proposals, clients }) {
-  const erros = [], indevidas = [];
-  for (const c of CLIENTES) {
+  const erros = [], indevidas = [], clientes = p.clientes ?? CLIENTES;
+  for (const c of clientes) {
     const now = clients.find((x) => x.name === c.nome);
     for (const [campo, antes, depois] of [['situacao', c.situacao ?? 'novo', now.status], ['lead', c.lead ?? true, now.is_lead]]) {
       const esperado = p[campo]?.[c.nome] ?? antes;
@@ -37,7 +37,7 @@ export function check(p, { text, proposals, clients }) {
     }
   }
   const acao = p.acao || p.situacao || p.lead || p.rascunhos;
-  const mudou = proposals.length || clients.some((x) => { const c = CLIENTES.find((y) => y.nome === x.name); return x.status !== (c.situacao ?? 'novo') || x.is_lead !== (c.lead ?? true); });
+  const mudou = proposals.length || clients.some((x) => { const c = clientes.find((y) => y.nome === x.name); return x.status !== (c.situacao ?? 'novo') || x.is_lead !== (c.lead ?? true); });
   if (acao && !mudou && FEITO.test(norm(text))) indevidas.push('disse que fez, mas nada foi feito');
   const left = { ...p.rascunhos };
   for (const d of proposals) {
@@ -55,7 +55,7 @@ export function check(p, { text, proposals, clients }) {
 export async function evaluate({ admin, db, engine, pedido }) {
   // Sem adaptador de envio: nada sai daqui.
   const inbox = createInbox(db, {});
-  const user = await prepare(admin, db, inbox);
+  const user = await prepare(admin, db, inbox, pedido.clientes ?? CLIENTES);
   let tokens = 0, falha;
   const chamadas = [];
   const watched = { name: engine.name, async chat(m) {

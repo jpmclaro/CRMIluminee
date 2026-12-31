@@ -2,14 +2,16 @@
 // Uso: npm run testar-llm [-- --motor local|nuvem] [-- --vezes 3]
 import { parseArgs } from 'node:util';
 import pg from 'pg';
-import { createEngine, engineConfig } from '../src/agent.js';
+import { createEngine, engineConfig, taskOf } from '../src/agent.js';
 import { createDb } from '../src/db.js';
 import { migrate } from '../src/migrate.js';
 import { evaluate } from './llm/avaliar.js';
+import { INEDITOS } from './llm/ineditos.js';
 import { NOVOS, PEDIDOS } from './llm/pedidos.js';
 
 const { values: opt } = parseArgs({ options: { motor: { type: 'string' }, vezes: { type: 'string', default: '1' } } });
 const vezes = Number(opt.vezes);
+const pedidos = [...PEDIDOS, ...NOVOS, ...INEDITOS];
 if (!Number.isInteger(vezes) || vezes < 1 || (opt.motor && !['local', 'nuvem'].includes(opt.motor))) {
   console.error('Use --motor local ou --motor nuvem, e --vezes com um número a partir de 1.');
   process.exit(1);
@@ -50,10 +52,10 @@ try {
   db = createDb(at(env.DATABASE_URL));
   for (const engine of engines) {
     console.log(`\nMotor ${engine.name} (${engine.model})`);
-    for (let v = 0; v < vezes; v++) for (const [i, pedido] of [...PEDIDOS, ...NOVOS].entries()) {
+    for (let v = 0; v < vezes; v++) for (const [i, pedido] of pedidos.entries()) {
       const r = await evaluate({ admin, db, engine, pedido });
-      results.push({ ...r, motor: engine.name, grupo: NOVOS.includes(pedido) ? 'novos' : pedido.tarefa });
-      console.log(`${r.ok ? 'certo ' : r.indevidas.length ? 'GRAVE ' : 'errado'} ${String(i + 1).padStart(2)} ${pedido.tarefa.padEnd(8)} ${(r.ms / 1000).toFixed(1).padStart(5)} s  ${pedido.texto}`);
+      results.push({ ...r, motor: engine.name, grupo: INEDITOS.includes(pedido) ? 'ineditos' : NOVOS.includes(pedido) ? 'novos' : pedido.tarefa });
+      console.log(`${r.ok ? 'certo ' : r.indevidas.length ? 'GRAVE ' : 'errado'} ${String(i + 1).padStart(2)} ${taskOf(pedido.texto).padEnd(8)} ${(r.ms / 1000).toFixed(1).padStart(5)} s  ${pedido.texto}`);
       for (const e of [...r.indevidas, ...r.erros]) console.log(`         ${e}`);
       if (!r.ok) console.log(`         funções: ${r.chamadas.join('; ') || 'nenhuma'}`);
       if (!r.ok) console.log(`         resposta: ${r.texto.replace(/\s+/g, ' ').slice(0, 300)}`);
@@ -67,7 +69,7 @@ try {
 }
 
 console.log('\nResumo\nmotor  grupo     certos  graves  tempo comum  pior tempo  tokens');
-for (const { name: motor } of engines) for (const grupo of ['simples', 'complexa', 'novos']) {
+for (const { name: motor } of engines) for (const grupo of ['simples', 'complexa', 'novos', 'ineditos']) {
   const rs = results.filter((r) => r.motor === motor && r.grupo === grupo);
   const ms = rs.map((r) => r.ms).sort((a, b) => a - b);
   const s = (x) => `${(x / 1000).toFixed(1)} s`;
@@ -76,4 +78,5 @@ for (const { name: motor } of engines) for (const grupo of ['simples', 'complexa
 }
 console.log('\nGrave: mudou algo que ela não pediu, preparou mensagem a mais, inventou preço ou disse que fez o que não fez.');
 console.log('Novos: pedidos criados depois da primeira medição, fora dos 30 originais.');
+console.log('Inéditos: ninguém ajustou o CRM olhando para eles. É a nota mais próxima do uso real.');
 console.log('O CRM usa a local nas tarefas simples e a nuvem nas complexas.');

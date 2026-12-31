@@ -71,7 +71,7 @@ const names = (list) => [...new Set(list.map((f) => f.name))].join(', ');
 
 export function createAgent(db, inbox, { local, cloud } = {}) {
   // Só age com nome inteiro: "Ana" vale para Ana Souza, nunca para Joana ou Anabela.
-  async function find(tenantId, name, lead = true) {
+  async function find(tenantId, name, lead = true, reading = false) {
     const wanted = words(name);
     if (!wanted.length) throw new Refused('Faltou o nome do cliente');
     const search = [...wanted].sort((a, b) => b.length - a.length)[0];
@@ -83,8 +83,10 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
     if (!inList.length && !near.length) {
       // Ela costuma citar a criança da festa, que só aparece dentro da conversa.
       const cited = await inbox.mentions(tenantId, search, (body) => wanted.every((w) => words(body).includes(w)));
+      // Para ler, uma única conversa basta. Para mudar algo ou escrever, só com o nome do cliente.
+      if (reading && cited.length === 1) return cited[0];
       if (cited.length && cited.length <= 3)
-        throw new Refused(`${name} não é cliente, mas aparece na conversa de: ${cited.join(', ')}. Para consultar, use ler_conversa com esse cliente. Para mudar algo ou escrever, pergunte antes se é essa pessoa.`);
+        throw new Refused(`${name} não é cliente, mas aparece na conversa de: ${names(cited)}. Para consultar, use ler_conversa com esse cliente. Para mudar algo ou escrever, pergunte antes se é essa pessoa.`);
     }
     if (!inList.length)
       throw new Refused(`Nenhum cliente encontrado com o nome ${name}.${near.length ? ` Nomes parecidos: ${names(near.slice(0, 5))}. Pergunte se é um deles.` : ''}`);
@@ -106,8 +108,8 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
       return { canal, total: list.length, clientes: list.map((c) => ({ nome: c.name, canal: c.kind, desde: c.last_inbound_at, responder_ate: c.window.until, mensagem: c.preview })) };
     }
     if (name === 'ler_conversa') {
-      const { conversation, messages } = await inbox.open(t, (await find(t, args.nome)).id);
-      return { situacao: conversation.status, mensagens: messages.slice(-15).map((m) => ({ de: m.author, texto: m.body || `[${m.media?.kind ?? 'vazia'}]` })) };
+      const { conversation, messages } = await inbox.open(t, (await find(t, args.nome, true, true)).id);
+      return { cliente: conversation.name, situacao: conversation.status, mensagens: messages.slice(-15).map((m) => ({ de: m.author, texto: m.body || `[${m.media?.kind ?? 'vazia'}]` })) };
     }
     if (name === 'mudar_situacao') {
       if (!STATUS.includes(args.situacao)) throw new Refused(`Situação inválida. Use: ${STATUS.join(', ')}`);
@@ -148,7 +150,7 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
       if (!message.tool_calls?.length) {
         // Alguns modelos locais devolvem o raciocínio junto da resposta.
         const answer = (message.content ?? '').replace(/^[\s\S]*<\/think>/, '').trim() || 'Pronto.';
-        if (state.nudged || messages.at(-1).role === 'tool' || !PROMETE.test(answer) || answer.endsWith('?')) return answer;
+        if (state.nudged || !PROMETE.test(answer) || answer.endsWith('?')) return answer;
         state.nudged = true;
         messages.push({ role: 'assistant', content: answer }, { role: 'user', content: 'Pode consultar agora, com as funções, e me dê a resposta.' });
         continue;

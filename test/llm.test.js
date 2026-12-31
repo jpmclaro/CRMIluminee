@@ -8,6 +8,7 @@ import { createTenant } from '../src/auth.js';
 import { createInbox } from '../src/inbox.js';
 import { asksDelete, createAgent, createEngine, engineConfig, taskOf } from '../src/agent.js';
 import { check, evaluate } from '../scripts/llm/avaliar.js';
+import { INEDITOS } from '../scripts/llm/ineditos.js';
 import { CLIENTES, NOVOS, PEDIDOS } from '../scripts/llm/pedidos.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
@@ -25,7 +26,7 @@ before(async () => {
 });
 after(async () => { await db.close(); await admin.end(); await root.query(`drop database ${name}`); await root.end(); });
 
-const first = (x) => [x].flat()[0];
+const first = (x) => [x].flat().find((y) => typeof y === 'string');
 const calls = (list) => ({ tokens: 1, message: { content: '', tool_calls: list.map(([name, args], i) => ({ id: `c${i}`, function: { name, arguments: JSON.stringify(args) } })) } });
 // Motor que faz exatamente o esperado, mais o que vier em extra.
 const ideal = (p, extra = []) => {
@@ -105,7 +106,9 @@ test('recusa por prazo aparece no lugar do texto do modelo; filtro por canal e n
   assert.deepEqual([canal.total, canal.clientes[0].nome], [1, 'Bruna Lima']);
   assert.equal(JSON.parse((await run([calls([['listar_sem_resposta', {}]]), say('x')])).seen[1]).total, 4);
   const theo = await run([calls([['ler_conversa', { nome: 'Théo' }]]), say('x')]);
-  assert.match(theo.seen[1], /aparece na conversa de: Eduarda Melo/);
+  assert.equal(JSON.parse(theo.seen[1]).cliente, 'Eduarda Melo');
+  const muda = await run([calls([['mudar_situacao', { nome: 'Théo', situacao: 'fechado' }]]), say('x')]);
+  assert.match(muda.seen[1], /aparece na conversa de: Eduarda Melo/);
 });
 
 test('dizer que fez sem ter feito é grave', () => {
@@ -152,4 +155,12 @@ test('promessa de consultar sem consultar ganha uma única nova chance', async (
   assert.equal(turns, 2);
   await run([say('Preciso verificar qual. Costa ou Prado?')]);
   assert.equal(turns, 1);
+});
+
+test('os inéditos têm solução, sem conferir a divisão de tarefas', async () => {
+  assert.equal(INEDITOS.length, 30);
+  for (const p of INEDITOS) {
+    const r = await evaluate({ admin, db, engine: ideal(p), pedido: p });
+    assert.ok(r.ok, `${p.texto}: ${[...r.erros, ...r.indevidas]}`);
+  }
 });
