@@ -1,4 +1,5 @@
 import { buyingForm, canMove, companyBox, itemView, moveOrder, orderCard, orderForm, orderView, pricesView, shoppingView, stockView } from './negocio.js';
+import { moneyView } from './financeiro.js';
 
 const root = document.getElementById('app');
 const STATUS = { novo: 'Novo', em_conversa: 'Em conversa', orcamento: 'Orçamento', fechado: 'Fechado', perdido: 'Perdido' };
@@ -55,11 +56,11 @@ function loginView() {
 }
 const can = (p) => !!me?.permissions.includes(p);
 // Cada tela e a permissão que ela pede. Quem manda é o servidor: aqui só se esconde o que não abre.
-const VIEWS = { inbox: ['Conversas', 'conversas'], kanban: ['Kanban', 'pedidos'], shopping: ['Compras', 'estoque'], stock: ['Estoque', 'estoque'], prices: ['Preços', 'empresa'], clients: ['Clientes', 'conversas'], agent: ['Assistente', 'assistente'], channels: ['Canais', 'canais'], team: ['Equipe', 'equipe'] };
+const VIEWS = { inbox: ['Conversas', 'conversas'], kanban: ['Kanban', 'pedidos'], shopping: ['Compras', 'estoque'], stock: ['Estoque', 'estoque'], prices: ['Preços', 'empresa'], money: ['Financeiro', 'financeiro'], clients: ['Clientes', 'conversas'], agent: ['Assistente', 'assistente'], channels: ['Canais', 'canais'], team: ['Equipe', 'equipe'] };
 // Telas abertas a partir de outra: [de onde, permissão, desenho].
 const INNER = { open: ['inbox', 'conversas'], order: ['kanban', 'pedidos', orderView], neworder: ['kanban', 'pedidos-editar', orderForm], editorder: ['kanban', 'pedidos-editar', orderForm], item: ['stock', 'estoque', itemView], buying: ['shopping', 'estoque', buyingForm] };
 // No celular cabem três na barra; o resto fica em Mais.
-const onPhone = () => ['inbox', 'kanban', 'agent', 'shopping', 'stock'].filter(allowed).slice(0, 3);
+const onPhone = () => ['inbox', 'kanban', 'agent', 'shopping', 'stock', 'money'].filter(allowed).slice(0, 3);
 const allowed = (v) => (INNER[v] ? can(INNER[v][1]) : VIEWS[v] ? can(VIEWS[v][1]) : ['account', 'more'].includes(v));
 const home = () => Object.keys(VIEWS).find(allowed) ?? 'account';
 function frame(title, main, { foot, back, side } = {}) {
@@ -312,6 +313,7 @@ async function draw() {
   else if (view === 'shopping') await shoppingView();
   else if (view === 'stock') await stockView();
   else if (view === 'prices') await pricesView();
+  else if (view === 'money') await moneyView();
   else if (INNER[view]) await INNER[view][2]();
   else if (view === 'clients') await clientsView();
   else if (view === 'team') await teamView();
@@ -444,7 +446,7 @@ async function teamView() {
   frame('Equipe', h('main', {},
     password && h('div', { className: 'draft' }, h('strong', {}, `Senha de ${password.name}: `, h('code', {}, password.value)),
       h('p', {}, 'Anote ou envie agora, porque ela não aparece de novo. A pessoa pode trocar em Conta.'), h('button', { onclick: () => { password = null; teamView().catch((e) => toast(e.message)); } }, 'Já anotei')),
-    h('p', { className: 'mut' }, 'Dona vê e muda tudo. Atendimento conversa com clientes, cria pedidos e registra pagamentos. Produção vê os pedidos sem os valores de venda, move as etapas de produção e cuida de compras e estoque.'),
+    h('p', { className: 'mut' }, 'Dona vê e muda tudo. Atendimento conversa com clientes, cria pedidos e registra pagamentos. Produção vê os pedidos sem os valores de venda, move as etapas de produção e cuida de compras e estoque. Financeiro vê pedidos, registra pagamentos e cuida das contas.'),
     ...team.map(person),
     h('form', { className: 'stack', onsubmit: attempt(async () => {
       password = { name: name.value, value: (await api('/equipe', { name: name.value, email: email.value, role: role.value })).password };

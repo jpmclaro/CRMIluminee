@@ -3,6 +3,7 @@ import pg from 'pg';
 import { createTenant } from '../src/auth.js';
 import { createDb } from '../src/db.js';
 import { createInbox } from '../src/inbox.js';
+import { createFinance } from '../src/finance.js';
 import { createOrders } from '../src/orders.js';
 import { createStock } from '../src/stock.js';
 
@@ -50,6 +51,10 @@ const sell = async (customer, ship, lines, more, pay, ...stages) => {
 await sell('Elisa Prado', 2, [{ item: spray, qty: 2, price: 55 }, { item: holder, qty: 1, price: 35 }], { freight: 18 }, 163, 'comprar', 'produzir', 'pronto');
 await sell('Fábio Nunes', 6, [{ item: candle, qty: 10, price: 42, options: option('Pote de vidro', 'Caixa kraft') }], { notes: 'Etiqueta com o nome Alice' }, 210, 'comprar', 'produzir');
 await sell('Gabriela Rocha', 12, [{ item: candle, qty: 20, price: 46, options: option('Lata dourada'), custom: [{ grp: 'Embalagem', name: 'Caixa com fita de cetim', parts: [{ item: box, qty: 1 }, { item: ribbon, qty: 0.5 }] }] }], { eventOn: day(16), notes: 'Chá de bebê, fita verde' }, 400, 'comprar');
+const finance = createFinance(db), put = (kind, description, amount, on, paid = true, monthly = false) => finance.add(user, { kind, description, amount, on: day(on), paid, monthly });
+await put('saida', 'Internet', 99.9, 0, true, true);
+await put('saida', 'MEI', 81, 12, false, true);
+await put('retirada', 'Supermercado', 180, 0);
 await sell('Helena Costa', 20, [{ item: holder, qty: 6, price: 35 }], {}, 0);
 await db.close();
 console.log('Entre com demo@exemplo.test e a senha de DEMO_SENHA');

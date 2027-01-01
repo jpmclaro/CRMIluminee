@@ -240,3 +240,64 @@ test('preço: tempo copiado para o pedido, custo inicial até a primeira compra 
   assert.equal((await call('outra', 'POST', `/itens/${it.topo}/preco`, { price: 1 })).statusCode, 409);
   assert.equal((await ok('outra', 'GET', '/empresa')).pricing, undefined);
 });
+
+test('financeiro: o mês soma pedidos, compras e lançamentos, e separa a casa', async () => {
+  await enter('fabi', (await ok('dona', 'POST', '/equipe', { name: 'fabi', email: 'fabi@exemplo.test', role: 'financeiro' })).password);
+  const now = (await ok('fabi', 'GET', '/financeiro')).month, day = `${now}-01`;
+  const at = () => ok('fabi', 'GET', '/financeiro');
+  const put = (d) => ok('fabi', 'POST', '/financeiro', { kind: 'saida', description: 'Conta', amount: 1, on: day, paid: true, monthly: false, ...d });
+  const a0 = await at();
+  const id = await order([{ description: 'Kit', qty: 1, price: 100 }]);
+  assert.equal((await at()).orders.some((o) => o.id === id), false); // espera o sinal
+  await ok('fabi', 'POST', `/pedidos/${id}/pagamentos`, { amount: 40 });
+  await stage(id, 'comprar');
+  assert.equal((await at()).orders.find((o) => o.id === id).amount, 60);
+  await ok('rafa', 'POST', '/compras', { lines: [{ item: it.fita, qty: 1, amount: 10 }] });
+  const { id: later } = await ok('rafa', 'POST', '/compras', { paid: false, dueOn: '2020-01-10', lines: [{ item: it.fita, qty: 1, amount: 7 }] });
+  await put({ amount: 15.5, description: 'Luz' });
+  await put({ kind: 'retirada', amount: 20, description: 'Mercado' });
+  await put({ kind: 'entrada', amount: 5, description: 'Venda de caixa' });
+  let a1 = await at();
+  const diff = (k) => Math.round((a1[k] - a0[k]) * 100) / 100;
+  assert.deepEqual(['received', 'spent', 'left', 'drawn', 'stayed'].map(diff), [45, 25.5, 19.5, 20, -0.5]);
+  assert.equal(a1.bills.find((b) => b.id === later).late, true);
+  await ok('fabi', 'POST', `/financeiro/compras/${later}/pagar`);
+  await refused(/já foi paga/, 'fabi', 'POST', `/financeiro/compras/${later}/pagar`);
+  a1 = await at();
+  assert.equal(diff('spent'), 32.5);
+  const luz = a1.list.find((m) => m.description === 'Luz');
+  await ok('fabi', 'POST', `/financeiro/${luz.entry}/estornar`);
+  await refused(/não encontrado/, 'fabi', 'POST', `/financeiro/${luz.entry}/estornar`);
+  a1 = await at();
+  assert.equal(diff('spent'), 17);
+  assert.equal((await ok('fabi', 'GET', '/financeiro?month=2020-01')).list.length, 0);
+});
+
+test('conta de todo mês cria a seguinte uma só vez, e dia 31 não pula mês', async () => {
+  const bills = async () => (await ok('fabi', 'GET', '/financeiro')).bills.filter((b) => b.description === 'Aluguel');
+  await ok('fabi', 'POST', '/financeiro', { kind: 'saida', description: 'Aluguel', amount: 500, on: '2026-01-31', paid: false, monthly: true });
+  const [first] = await bills();
+  const r = await Promise.all([call('fabi', 'POST', `/financeiro/${first.id}/pagar`), call('dona', 'POST', `/financeiro/${first.id}/pagar`)]);
+  assert.deepEqual(r.map((x) => x.statusCode).sort(), [200, 409]);
+  const next = await bills();
+  assert.deepEqual(next.map((b) => b.due_on), ['2026-02-28']);
+  await ok('fabi', 'POST', `/financeiro/${next[0].id}/estornar`);
+  assert.equal((await bills()).length, 0);
+  await refused(/futuro/, 'fabi', 'POST', '/financeiro', { kind: 'saida', description: 'X', amount: 1, on: '2099-01-01', paid: true, monthly: false });
+});
+
+test('financeiro fica fechado a outros perfis e empresas', async () => {
+  const d = { kind: 'saida', description: 'Conta', amount: 1, on: '2026-01-01', paid: true, monthly: false };
+  for (const who of ['julia', 'rafa']) {
+    assert.equal((await call(who, 'GET', '/financeiro')).statusCode, 403);
+    assert.equal((await call(who, 'POST', '/financeiro', d)).statusCode, 403);
+  }
+  const mine = (await ok('fabi', 'GET', '/financeiro')).list.find((m) => m.entry);
+  const o = await ok('outra', 'GET', '/financeiro');
+  assert.deepEqual([o.list, o.orders, o.bills, o.received], [[], [], [], 0]);
+  await refused(/não encontrado/, 'outra', 'POST', `/financeiro/${mine.entry}/estornar`);
+  const id = await order([{ description: 'Kit', qty: 1, price: 100 }]);
+  assert.equal((await call('fabi', 'POST', `/pedidos/${id}/etapa`, { stage: 'comprar' })).statusCode, 409);
+  assert.equal((await call('fabi', 'POST', `/pedidos/${id}/cancelar`, { giveBack: true })).statusCode, 403);
+  await assert.rejects(db.tenant(a.tenantId, (c) => c.query('update entries set amount = 1')), /permission denied/);
+});

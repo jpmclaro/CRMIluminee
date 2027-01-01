@@ -54,16 +54,16 @@ test('atendimento atende, mas não abre canais nem equipe', async () => {
   assert.deepEqual((await call('julia', 'GET', '/eu')).json().permissions, ['conversas', 'assistente', 'pedidos', 'pedidos-editar', 'valores']);
   const id = a.userId;
   for (const [m, p, d] of [['GET', '/canais'], ['POST', '/canais/whatsapp', {}], ['POST', `/canais/${id}/desconectar`, {}], ['GET', '/equipe'],
-    ['GET', '/compras'], ['POST', '/itens', { name: 'X', unit: 'un', supply: 'compra', sells: true }], ['GET', '/empresa'],
+    ['GET', '/compras'], ['POST', '/itens', { name: 'X', unit: 'un', supply: 'compra', sells: true }], ['GET', '/empresa'], ['GET', '/financeiro'],
     ['POST', '/equipe', { name: 'X', email: 'x@exemplo.test', role: 'dona' }], ['POST', `/equipe/${id}`, { role: 'atendimento' }], ['POST', `/equipe/${id}/senha`, {}]])
     assert.equal((await call('julia', m, p, d)).statusCode, 403, p);
 });
 
-test('perfil ainda sem telas não é oferecido, e no banco não abre nada', async () => {
-  assert.equal((await call('dona', 'POST', '/equipe', { name: 'X', email: 'x@exemplo.test', role: 'financeiro' })).statusCode, 400);
+test('perfil inventado é recusado, e o Financeiro não abre conversas, estoque nem equipe', async () => {
+  assert.equal((await call('dona', 'POST', '/equipe', { name: 'X', email: 'x@exemplo.test', role: 'chefe' })).statusCode, 400);
   const id = await add('rafael');
   await db.pool.query("update users set role = 'financeiro' where id = $1", [id]);
-  for (const p of ['/conversas', `/conversas/${conv}`, '/atendentes', '/canais', '/equipe', `/midias/${conv}`, '/itens', '/compras', '/pedidos', '/empresa']) assert.equal((await call('rafael', 'GET', p)).statusCode, 403, p);
+  for (const p of ['/conversas', `/conversas/${conv}`, '/atendentes', '/canais', '/equipe', `/midias/${conv}`, '/compras', '/empresa']) assert.equal((await call('rafael', 'GET', p)).statusCode, 403, p);
   assert.equal((await call('rafael', 'POST', '/agente', { text: 'quem chegou?' })).statusCode, 403);
   assert.equal((await call('rafael', 'GET', '/eu')).statusCode, 200);
 });
