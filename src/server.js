@@ -8,6 +8,7 @@ import { Refused } from './inbox.js';
 import { MAX } from './media.js';
 import { createTeam } from './team.js';
 import { createStock } from './stock.js';
+import { createFinance } from './finance.js';
 import { createOrders } from './orders.js';
 import { ALL, AVAILABLE, can, moves, permissions } from './roles.js';
 import { validSignature } from './channels/instagram.js';
@@ -86,7 +87,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     return { ok: true };
   });
 
-  const team = createTeam(db), stock = createStock(db), orders = createOrders(db);
+  const team = createTeam(db), stock = createStock(db), orders = createOrders(db), finance = createFinance(db);
   // Foto e documento saem do mesmo jeito, venham da conversa ou do pedido.
   const sendMedia = (req, reply, m) => {
     const inline = !m.file.endsWith('.bin');
@@ -178,7 +179,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
       await whatsapp.disconnect(req.params.id);
       return { ok: true };
     });
-    const post = (url, perm, schema, fn) => api.post(url, { ...needs(perm), schema: { ...(url.includes(':id') && { params }), ...(schema && { body: schema }) } }, fn);
+    const post = (url, perm, schema, fn) => api.post(url, { ...needs(...[perm].flat()), schema: { ...(url.includes(':id') && { params }), ...(schema && { body: schema }) } }, fn);
     const read = (url, perms, fn) => api.get(url, { ...needs(...perms), ...(url.includes(':id') && { schema: { params } }) }, fn);
 
     read('/itens', ['estoque', 'pedidos'], (req) => stock.list(req.user));
@@ -192,7 +193,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     post('/itens/:id/preco', 'empresa', body({ price: money }), (req) => stock.setPrice(req.user, req.params.id, req.body.price));
 
     read('/compras', ['estoque'], (req) => stock.shopping(req.user));
-    post('/compras', 'estoque', body({ supplier: str(120), expectedOn: date, freight: money, received: flag, lines: list(body({ item: uuid, qty, amount: money }), 100, 1) }, ['lines']), (req) => stock.buy(req.user, req.body));
+    post('/compras', 'estoque', body({ supplier: str(120), expectedOn: date, freight: money, received: flag, paid: flag, dueOn: date, lines: list(body({ item: uuid, qty, amount: money }), 100, 1) }, ['lines']), (req) => stock.buy(req.user, req.body));
     post('/compras/:id/receber', 'estoque', null, (req) => stock.receive(req.user, req.params.id));
     post('/compras/:id/cancelar', 'estoque', null, (req) => stock.cancel(req.user, req.params.id));
 
@@ -203,9 +204,15 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     post('/pedidos/:id', 'pedidos-editar', body(orderFields, ['lines', 'extras']), (req) => orders.update(req.user, req.params.id, req.body));
     post('/pedidos/:id/etapa', 'pedidos', body({ stage: { type: 'string', enum: ['sinal', 'comprar', 'produzir', 'pronto', 'enviado'] } }), (req) => orders.move(req.user, req.params.id, req.body.stage));
     post('/pedidos/:id/cancelar', 'pedidos-editar', body({ giveBack: flag }), (req) => orders.cancel(req.user, req.params.id, req.body.giveBack));
-    post('/pedidos/:id/pagamentos', 'pedidos-editar', body({ amount: number(0.01, 9_999_999) }), (req) => orders.pay(req.user, req.params.id, req.body.amount));
-    post('/pedidos/:id/estornar', 'pedidos-editar', body({ payment: uuid }), (req) => orders.unpay(req.user, req.params.id, req.body.payment));
+    post('/pedidos/:id/pagamentos', ['pedidos-editar', 'financeiro'], body({ amount: number(0.01, 9_999_999) }), (req) => orders.pay(req.user, req.params.id, req.body.amount));
+    post('/pedidos/:id/estornar', ['pedidos-editar', 'financeiro'], body({ payment: uuid }), (req) => orders.unpay(req.user, req.params.id, req.body.payment));
     post('/pedidos/:id/imagem', 'pedidos-editar', body({ message: { anyOf: [{ type: 'null' }, uuid] } }), (req) => orders.setImage(req.user, req.params.id, req.body.message));
+
+    api.get('/financeiro', { ...needs('financeiro'), schema: { querystring: { type: 'object', properties: { month: { type: 'string', pattern: '^20\\d\\d-(0[1-9]|1[0-2])$' } } } } }, (req) => finance.month(req.user, req.query.month));
+    post('/financeiro', 'financeiro', body({ kind: { type: 'string', enum: ['entrada', 'saida', 'retirada'] }, description: str(120, 1), amount: number(0.01, 9_999_999), on: { type: 'string', format: 'date' }, paid: flag, monthly: flag }), (req) => finance.add(req.user, req.body));
+    post('/financeiro/:id/pagar', 'financeiro', null, (req) => finance.pay(req.user, req.params.id));
+    post('/financeiro/:id/estornar', 'financeiro', null, (req) => finance.undo(req.user, req.params.id));
+    post('/financeiro/compras/:id/pagar', 'financeiro', null, (req) => finance.payPurchase(req.user, req.params.id));
 
     read('/empresa', ['empresa'], (req) => orders.settings(req.user));
     post('/empresa', 'empresa', body({ mode: { type: 'string', enum: ['producao', 'revenda'] }, deposit: flag }), (req) => orders.setSettings(req.user, req.body));

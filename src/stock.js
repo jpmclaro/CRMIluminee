@@ -193,8 +193,8 @@ export function createStock(db) {
       const { rows } = await c.query("select id from items where id = any($1) and active and supply = 'compra'", [d.lines.map((l) => l.item)]);
       if (rows.length !== d.lines.length) throw new Refused('Escolha itens que são comprados');
       const freight = d.freight ?? 0;
-      const { rows: [p] } = await c.query('insert into purchases (tenant_id, supplier, expected_on, freight, total, user_id) values ($1, $2, $3, $4, $5, $6) returning id',
-        [user.tenantId, d.supplier?.trim() ?? '', d.expectedOn || null, freight, round(freight + d.lines.reduce((n, l) => n + l.amount, 0), 2), user.id]);
+      const { rows: [p] } = await c.query('insert into purchases (tenant_id, supplier, expected_on, freight, total, user_id, due_on, paid_on) values ($1, $2, $3, $4, $5, $6, $7, case when $8 then (now() at time zone \'America/Sao_Paulo\')::date end) returning id',
+        [user.tenantId, d.supplier?.trim() ?? '', d.expectedOn || null, freight, round(freight + d.lines.reduce((n, l) => n + l.amount, 0), 2), user.id, d.paid === false ? d.dueOn || null : null, d.paid !== false]);
       for (const l of d.lines) await c.query('insert into purchase_lines values ($1, $2, $3, $4, $5)', [user.tenantId, p.id, l.item, l.qty, l.amount]);
       if (d.received) await receive(c, user, p.id);
       return { id: p.id };
