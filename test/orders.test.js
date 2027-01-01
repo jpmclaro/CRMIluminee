@@ -205,3 +205,38 @@ test('uma empresa não vê nem usa nada da outra', async () => {
   await assert.rejects(db.tenant(a.tenantId, (c) => c.query('delete from stock_moves')), /permission denied/);
   await assert.rejects(db.tenant(a.tenantId, (c) => c.query('update payments set amount = 1')), /permission denied/);
 });
+
+test('preço: tempo copiado para o pedido, custo inicial até a primeira compra e conta só da dona', async () => {
+  const rule = { earn: 2600, fixed: 650, hours: 30, fee: 5, profit: 10 };
+  for (const who of ['julia', 'rafa']) {
+    assert.equal((await call(who, 'POST', '/empresa/precos', rule)).statusCode, 403);
+    assert.equal((await call(who, 'GET', '/empresa')).statusCode, 403);
+    assert.equal((await call(who, 'POST', `/itens/${it.caneca}/preco`, { price: 1 })).statusCode, 403);
+  }
+  await refused(/90%/, 'dona', 'POST', '/empresa/precos', { ...rule, fee: 50, profit: 50 });
+  await ok('dona', 'POST', '/empresa/precos', rule);
+  const s = await ok('dona', 'GET', '/empresa');
+  assert.deepEqual(s.pricing, rule);
+  assert.equal(s.mode, 'producao');
+  await ok('dona', 'POST', '/empresa', { mode: 'producao', deposit: true });
+  assert.deepEqual((await ok('dona', 'GET', '/empresa')).pricing, rule);
+
+  const gift = { name: 'Papel de seda', unit: 'un', supply: 'compra', sells: false };
+  await add('papel', { ...gift, cost: 0.4 });
+  assert.equal((await stock('papel')).cost, 0.4);
+  await ok('dona', 'POST', '/compras', { received: true, lines: [{ item: it.papel, qty: 10, amount: 5 }] });
+  await ok('dona', 'POST', `/itens/${it.papel}`, { ...gift, cost: 9 });
+  assert.equal((await stock('papel')).cost, 0.5);
+
+  await add('topo', { name: 'Topo de bolo', supply: 'encomenda', sells: true, price: 20, minutes: 40, parts: [{ item: it.papel, qty: 2 }] });
+  const id = await order([{ item: it.topo, qty: 2, price: 20 }, { item: it.topo, qty: 1, price: 30, minutes: 90 }, { description: 'Extra', qty: 1, price: 5 }]);
+  const o = await open(id);
+  assert.deepEqual(o.lines.map((l) => l.minutes), [40, 90, null]);
+  assert.equal(o.cost, 3);
+  assert.deepEqual(o.costless, []);
+  assert.equal((await open(id, 'julia')).cost, undefined);
+  await ok('dona', 'POST', `/itens/${it.topo}/preco`, { price: 25 });
+  assert.equal((await stock('topo')).price, 25);
+  assert.equal((await call('outra', 'POST', `/itens/${it.topo}/preco`, { price: 1 })).statusCode, 409);
+  assert.equal((await ok('outra', 'GET', '/empresa')).pricing, undefined);
+});

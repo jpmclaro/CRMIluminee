@@ -45,6 +45,12 @@ Compras mostra o que falta para os pedidos confirmados, pelo prazo de envio, e p
 
 O assistente ainda não consulta nem muda pedidos.
 
+## Preço
+
+Em Preços, a dona diz quanto quer ganhar por mês, quantas horas trabalha por semana, os gastos fixos, as taxas e o lucro. Cada produto informa o tempo de fazer uma unidade. Preço mínimo = (insumos + tempo × valor da hora) ÷ (1 − taxas − lucro). O valor da hora é o ganho mais os gastos fixos, divididos pelas horas do mês.
+
+O pedido mostra a mesma conta com a embalagem, o tempo, o frete e o desconto dele. Falta de custo ou de tempo aparece como aviso. Só a dona vê essa conta. Ela fica em `public/preco.js`.
+
 ## Senhas
 
 Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run --rm app npm run redefinir-senha -- email@exemplo.com`

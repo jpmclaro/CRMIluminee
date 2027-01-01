@@ -97,6 +97,9 @@ export function createStock(db) {
       if (e.code === '23505') throw new Refused('Já existe um item com esse nome');
       throw e;
     }
+    await c.query('update items set minutes = $2 where id = $1', [id, d.minutes ?? null]);
+    // Custo de quem já tinha o item antes do CRM. Depois da primeira compra, ele sai das compras.
+    if (d.supply === 'compra' && d.cost !== undefined) await c.query("update items set cost = $2 where id = $1 and not exists (select 1 from stock_moves where item_id = $1 and kind = 'compra')", [id, d.cost]);
     // Quem não vê valores não os altera, nem por engano.
     const money = can(user.role, 'valores');
     if (money) await c.query('update items set price = $2 where id = $1', [id, d.price ?? null]);
@@ -114,7 +117,8 @@ export function createStock(db) {
 
   return {
     list: (user) => tx(user, async (c) => {
-      const { rows } = await c.query(`select i.id, i.name, i.unit, i.buy_unit, i.buy_factor, i.supply, i.sells, i.price, i.min_stock, i.on_hand, i.cost,
+      const { rows } = await c.query(`select i.id, i.name, i.unit, i.buy_unit, i.buy_factor, i.supply, i.sells, i.price, i.min_stock, i.on_hand, i.cost, i.minutes,
+        exists(select 1 from stock_moves m where m.item_id = i.id and m.kind = 'compra') as bought,
         (select coalesce(json_agg(json_build_object('item', p.part_id, 'qty', p.qty)), '[]') from item_parts p where p.item_id = i.id) as parts,
         (select coalesce(json_agg(json_build_object('id', o.id, 'grp', o.grp, 'name', o.name, 'standard', o.standard, 'priceAdd', o.price_add,
           'parts', (select coalesce(json_agg(json_build_object('item', q.part_id, 'qty', q.qty)), '[]') from option_parts q where q.option_id = o.id)) order by o.grp, o.standard desc, o.name), '[]') from item_options o where o.item_id = i.id) as options
@@ -130,6 +134,12 @@ export function createStock(db) {
     }),
     create: (user, d) => tx(user, (c) => save(c, user, null, d)),
     update: (user, id, d) => tx(user, (c) => save(c, user, id, d)),
+
+    setPrice: (user, id, price) => tx(user, async (c) => {
+      const { rowCount } = await c.query('update items set price = $2 where id = $1 and active and sells', [id, price]);
+      if (!rowCount) throw new Refused('Item não encontrado');
+      return { ok: true };
+    }),
 
     archive: (user, id) => tx(user, async (c) => {
       const { rows: [i] } = await c.query('select on_hand from items where id = $1 and active for update', [id]);

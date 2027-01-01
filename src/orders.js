@@ -33,7 +33,7 @@ export function createOrders(db) {
   async function setLines(c, user, id, d) {
     const made = d.lines.flatMap((l) => l.custom ?? []);
     const ids = [...new Set([...d.lines.map((l) => l.item).filter(Boolean), ...d.extras.map((e) => e.item), ...made.flatMap((m) => m.parts.map((p) => p.item))])];
-    const items = new Map((await c.query('select id, name, supply from items where id = any($1)', [ids])).rows.map((i) => [i.id, i]));
+    const items = new Map((await c.query('select id, name, supply, minutes from items where id = any($1)', [ids])).rows.map((i) => [i.id, i]));
     const needs = new Map();
     const need = (item, qty) => needs.set(item, (needs.get(item) ?? 0) + qty);
     await c.query('delete from order_lines where order_id = $1', [id]);
@@ -65,8 +65,8 @@ export function createOrders(db) {
         if (options.length !== groups.size || chosen.size !== groups.size || [...chosen].some((g) => !groups.has(g)))
           throw new Refused(`Escolha uma opção de ${[...groups].join(' e ')} para ${item.name}`);
       }
-      await c.query('insert into order_lines (tenant_id, order_id, item_id, description, options, qty, price) values ($1, $2, $3, $4, $5, $6, $7)',
-        [user.tenantId, id, l.item || null, description, JSON.stringify(options), l.qty, l.price]);
+      await c.query('insert into order_lines (tenant_id, order_id, item_id, description, options, qty, price, minutes) values ($1, $2, $3, $4, $5, $6, $7, $8)',
+        [user.tenantId, id, l.item || null, description, JSON.stringify(options), l.qty, l.price, l.minutes ?? item?.minutes ?? null]);
     }
     for (const [item, qty] of needs) await c.query('insert into order_needs values ($1, $2, $3, false, $4)', [user.tenantId, id, item, qty]);
     const extras = new Map();
@@ -87,7 +87,7 @@ export function createOrders(db) {
     const { rows: [o] } = await c.query(`select o.*, ${paid} as paid from orders o where o.id = $1`, [id]);
     if (!o) throw new Refused('Pedido não encontrado');
     const money = can(user.role, 'valores');
-    const { rows: lines } = await c.query('select item_id as item, description, options, qty, price from order_lines where order_id = $1 order by id', [id]);
+    const { rows: lines } = await c.query('select l.item_id as item, l.description, l.options, l.qty, l.price, l.minutes, i.supply from order_lines l left join items i on i.tenant_id = l.tenant_id and i.id = l.item_id where l.order_id = $1 order by l.id', [id]);
     const { rows: needs } = await c.query('select n.item_id as item, i.name, i.unit, n.qty, n.extra, i.on_hand from order_needs n join items i on i.tenant_id = n.tenant_id and i.id = n.item_id where n.order_id = $1 order by i.name, n.extra', [id]);
     const { rows: events } = await c.query('select e.detail, e.created_at, u.name as user from events e join users u on u.tenant_id = e.tenant_id and u.id = e.user_id where e.order_id = $1 order by e.id desc limit 50', [id]);
     const { missing } = await plan(c);
@@ -96,6 +96,7 @@ export function createOrders(db) {
     if (money && can(user.role, 'estoque')) out.cost = cents((await c.query(o.consumed_at
       ? 'select coalesce(-sum(qty * unit_cost), 0) as cost from stock_moves where order_id = $1'
       : 'select coalesce(sum(n.qty * i.cost), 0) as cost from order_needs n join items i on i.tenant_id = n.tenant_id and i.id = n.item_id where n.order_id = $1', [id])).rows[0].cost);
+    if (out.cost !== undefined) out.costless = (await c.query('select distinct i.name from order_needs n join items i on i.tenant_id = n.tenant_id and i.id = n.item_id where n.order_id = $1 and i.cost = 0 order by i.name', [id])).rows.map((r) => r.name);
     if (money) out.payments = (await c.query('select p.id, p.amount, p.created_at, u.name as user from payments p join users u on u.tenant_id = p.tenant_id and u.id = p.user_id where p.order_id = $1 and p.voided_at is null order by p.created_at', [id])).rows;
     if (can(user.role, 'conversas') && o.lead_id) {
       out.conversation = (await c.query('select id from conversations where lead_id = $1 order by last_message_at desc nulls last limit 1', [o.lead_id])).rows[0]?.id;
@@ -222,6 +223,12 @@ export function createOrders(db) {
     }),
 
     settings: (user) => tx(user, (c) => settingsOf(c, user.tenantId)),
+    // O ganho desejado é pessoal: fica fora do histórico.
+    setPricing: (user, d) => tx(user, async (c) => {
+      if (d.fee + d.profit > 90) throw new Refused('Taxas e lucro, somados, podem ir até 90% do preço');
+      await c.query('update tenants set settings = settings || $2 where id = $1', [user.tenantId, { pricing: d }]);
+      return { ok: true };
+    }),
     setSettings: (user, d) => tx(user, async (c) => {
       await c.query('update tenants set settings = settings || $2 where id = $1', [user.tenantId, { mode: d.mode, deposit: d.deposit }]);
       await c.query("insert into events (tenant_id, user_id, kind, detail) values ($1, $2, 'empresa', $3)", [user.tenantId, user.id, d]);
