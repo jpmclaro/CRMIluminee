@@ -2,5 +2,5 @@
 :root {
   --font:system-ui,sans-serif;
   --bg:#f6f4f1; --card:#fff; --col:#ece7e1; --ink:#26221f; --mut:#6d655e; --line:#e2dcd5;
-  --pri:#7a3350; --on-pri:#fff; --soft:#f3e4ea; --focus:#c98aa3; --warn:#9a4a00; --toast:#3a2420;
+  --pri:#7a3350; --on-pri:#fff; --soft:#f3e4ea; --focus:#c98aa3; --warn:#9a4a00; --good:#2c6b3f; --toast:#3a2420;
 }

@@ -30,11 +30,12 @@ const wax = await item('Cera vegetal', 'g', 'compra', { buyUnit: 'kg', buyFactor
 const scent = await item('Essência de lavanda', 'ml', 'compra', { buyUnit: 'frasco', buyFactor: 100, minStock: 50 });
 const base = await item('Base para home spray', 'ml', 'compra', { buyUnit: 'litro', buyFactor: 1000 });
 const [glass, tin, box, bottle, ribbon] = [await item('Pote de vidro', 'un', 'compra'), await item('Lata dourada', 'un', 'compra'), await item('Caixa kraft', 'un', 'compra', { minStock: 10 }), await item('Frasco spray 200 ml', 'un', 'compra'), await item('Fita de cetim', 'm', 'compra')];
-const holder = await item('Porta-velas de cerâmica', 'un', 'compra', { sells: true, price: 35, minStock: 4 });
-const candle = await item('Vela aromática', 'un', 'encomenda', { price: 42, parts: [{ item: wax, qty: 150 }, { item: scent, qty: 12 }], options: [
+await orders.setPricing(user, { earn: 2600, fixed: 650, hours: 30, fee: 5, profit: 10 });
+const holder = await item('Porta-velas de cerâmica', 'un', 'compra', { sells: true, price: 35, minStock: 4, minutes: 5 });
+const candle = await item('Vela aromática', 'un', 'encomenda', { price: 42, minutes: 25, parts: [{ item: wax, qty: 150 }, { item: scent, qty: 12 }], options: [
   { grp: 'Recipiente', name: 'Pote de vidro', standard: true, parts: [{ item: glass, qty: 1 }] }, { grp: 'Recipiente', name: 'Lata dourada', priceAdd: 4, parts: [{ item: tin, qty: 1 }] },
   { grp: 'Embalagem', name: 'Caixa kraft', standard: true, parts: [{ item: box, qty: 1 }] }, { grp: 'Embalagem', name: 'Sem embalagem', parts: [] }] });
-const spray = await item('Home spray lavanda', 'un', 'estoque', { price: 55, minStock: 5, parts: [{ item: base, qty: 190 }, { item: scent, qty: 10 }, { item: bottle, qty: 1 }] });
+const spray = await item('Home spray lavanda', 'un', 'estoque', { price: 22, minStock: 5, minutes: 15, parts: [{ item: base, qty: 190 }, { item: scent, qty: 10 }, { item: bottle, qty: 1 }] });
 await stock.buy(user, { supplier: 'Casa das Essências', freight: 25, received: true, lines: [{ item: wax, qty: 5000, amount: 140 }, { item: scent, qty: 300, amount: 90 }, { item: base, qty: 2000, amount: 60 }] });
 await stock.buy(user, { supplier: 'Embalagens do Centro', received: true, lines: [{ item: glass, qty: 24, amount: 96 }, { item: tin, qty: 10, amount: 55 }, { item: box, qty: 30, amount: 45 }, { item: bottle, qty: 12, amount: 42 }, { item: holder, qty: 8, amount: 120 }] });
 await stock.produce(user, spray, 6);

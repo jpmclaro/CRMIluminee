@@ -1,4 +1,5 @@
 // Pedidos, compras e estoque. As peças comuns das telas vêm de app.js.
+import { check, hourly, ready, suggest } from './preco.js';
 import { api, attempt, can, current, frame, go, h, me, mediaUrl, toast, view, when } from './app.js';
 
 export const brl = (n) => Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -49,7 +50,7 @@ const DID = {
 };
 export async function orderView() {
   const id = current;
-  const [r, { stages }] = await Promise.all([api(`/pedidos/${id}`), api('/pedidos')]);
+  const [r, { stages }, rule] = await Promise.all([api(`/pedidos/${id}`), api('/pedidos'), getRule()]);
   if (view !== 'order' || current !== id) return;
   const { order: o, lines, needs, events, missing, payments, photos } = r;
   const names = { produzir: 'Em produção', ...Object.fromEntries(stages.map((s) => [s.id, s.name])) };
@@ -78,8 +79,9 @@ export async function orderView() {
       ...payments.map((p) => h('div', { className: 'line' }, h('span', {}, `Recebido em ${when(p.created_at)} `, h('span', { className: 'mut' }, p.user)), h('span', {}, brl(p.amount), ' ',
         edit && h('button', { className: 'link', onclick: act(async () => { if (confirm(`Estornar ${brl(p.amount)}? O registro continua no histórico.`)) await api(`/pedidos/${id}/estornar`, { payment: p.id }); }) }, 'Estornar')))),
       o.total > o.paid ? h('div', { className: 'line' }, h('strong', {}, 'Falta receber'), h('strong', { className: 'warn' }, brl(o.total - o.paid))) : h('p', { className: 'mut' }, 'Tudo recebido.'),
-      r.cost > 0 && h('p', { className: 'mut' }, `Custo dos insumos: ${brl(r.cost)}${o.total ? `, ${num(Math.round((r.cost / o.total) * 100))}% do total` : ''}.`),
       edit && o.total > o.paid && h('form', { className: 'inline', onsubmit: act(async () => { await api(`/pedidos/${id}/pagamentos`, { amount: Number(amount.value) }); toast('Pagamento registrado'); }) }, amount, h('button', { className: 'pri' }, 'Registrar pagamento'))),
+    !canceled && 'cost' in r && priceBox(rule, { total: o.total, freight: o.freight, materials: r.cost, minutes: lines.reduce((n, l) => n + l.qty * (l.minutes ?? 0), 0), costless: r.costless,
+      timeless: lines.filter((l) => l.minutes === null && !['compra', 'servico'].includes(l.supply)).map((l) => l.description) }),
     needs.length > 0 && box(h('h2', {}, 'O que este pedido usa'), ...needs.map((n) => h('div', { className: 'line' }, h('span', {}, n.name, n.extra && h('span', { className: 'mut' }, ' (acrescentado)')),
       h('span', {}, `${num(n.qty)} ${n.unit} `, !o.consumed_at && h('span', { className: 'mut' }, `de ${num(n.on_hand)} em estoque`)))), o.consumed_at && h('p', { className: 'mut' }, 'Já saiu do estoque.')),
     h('details', {}, h('summary', {}, 'Histórico'), ...events.map((e) => h('p', { className: 'mut' }, `${e.user} ${DID[e.detail.acao]?.(e.detail, names) ?? ''}, ${when(e.created_at)}`))),
@@ -89,13 +91,13 @@ export async function orderView() {
 }
 
 // Lista de insumos com quantidade: serve à composição, às opções e ao que se acrescenta em um pedido.
-function partsEditor(list, items, label) {
-  const el = h('div', { className: 'parts' });
+function partsEditor(list, items, label, changed) {
+  const el = h('div', { className: 'parts', oninput: () => changed?.(), onchange: () => changed?.() });
   const choices = items.filter(stocked);
   const draw = () => el.replaceChildren(...list.map((p, i) => h('div', { className: 'part' },
     select(p.item, [['', 'Escolha'], ...choices.map((c) => [c.id, c.name])], (v) => { p.item = v; draw(); }, { required: true, 'aria-label': 'Insumo' }),
     number(p.qty, (v) => { p.qty = v; }, { min: 0.001, required: true, 'aria-label': 'Quantidade' }), h('span', { className: 'mut' }, choices.find((c) => c.id === p.item)?.unit ?? ''),
-    h('button', { type: 'button', 'aria-label': 'Tirar insumo', onclick: () => { list.splice(i, 1); draw(); } }, '×'))),
+    h('button', { type: 'button', 'aria-label': 'Tirar insumo', onclick: () => { list.splice(i, 1); draw(); changed?.(); } }, '×'))),
     choices.length ? h('button', { type: 'button', onclick: () => { list.push({ item: '' }); draw(); } }, label) : h('p', { className: 'mut' }, 'Cadastre antes os insumos em Estoque.'));
   draw();
   return el;
@@ -104,18 +106,18 @@ function partsEditor(list, items, label) {
 const groupsOf = (item) => [...new Set(item.options.map((o) => o.grp))];
 export async function orderForm() {
   const from = current, screen = view, editing = screen === 'editorder';
-  const [items, old, conv] = await Promise.all([api('/itens'), editing ? api(`/pedidos/${from}`) : null, !editing && from ? api(`/conversas/${from}`) : null]);
+  const [items, old, conv, rule] = await Promise.all([api('/itens'), editing ? api(`/pedidos/${from}`) : null, !editing && from ? api(`/conversas/${from}`) : null, getRule()]);
   if (view !== screen || current !== from) return;
   const byId = new Map(items.map((i) => [i.id, i])), sells = items.filter((i) => i.sells);
   // pick: opção escolhida em cada grupo. custom: a que vale só para este pedido.
-  const lineFor = (item) => ({ item: item?.id ?? '', description: '', qty: 1, pick: Object.fromEntries((item ? groupsOf(item) : []).map((g) => [g, item.options.find((o) => o.grp === g && o.standard)?.id ?? ''])), custom: {}, price: item?.price ?? undefined });
+  const lineFor = (item) => ({ item: item?.id ?? '', description: '', qty: 1, pick: Object.fromEntries((item ? groupsOf(item) : []).map((g) => [g, item.options.find((o) => o.grp === g && o.standard)?.id ?? ''])), custom: {}, price: item?.price ?? undefined, minutes: item?.minutes ?? undefined });
   const d = { customer: '', eventOn: '', shipBy: '', address: '', notes: '', freight: undefined, discount: undefined, lines: [lineFor(null)], extras: [] };
   if (old) {
     const o = old.order;
     Object.assign(d, { customer: o.customer, eventOn: o.event_on ?? '', shipBy: o.ship_by ?? '', address: o.address, notes: o.notes, freight: o.freight || undefined, discount: o.discount || undefined,
       extras: old.needs.filter((n) => n.extra).map((n) => ({ item: n.item, qty: n.qty })),
       lines: old.lines.map((l) => {
-        const item = byId.get(l.item), line = { ...lineFor(item), description: l.description === item?.name ? '' : l.description, qty: l.qty, price: l.price };
+        const item = byId.get(l.item), line = { ...lineFor(item), description: l.description === item?.name ? '' : l.description, qty: l.qty, price: l.price, minutes: l.minutes ?? undefined };
         for (const o2 of l.options) {
           if (o2.custom) { line.pick[o2.grp] = 'custom'; line.custom[o2.grp] = { name: o2.name, parts: o2.parts.map((p) => ({ ...p })) }; }
           else line.pick[o2.grp] = item?.options.find((x) => x.grp === o2.grp && x.name === o2.name)?.id ?? '';
@@ -124,7 +126,19 @@ export async function orderForm() {
       }) });
   } else if (conv) d.customer = conv.conversation.name;
   const addOf = (item, pick) => item.options.filter((o) => pick[o.grp] === o.id).reduce((n, o) => n + (o.priceAdd ?? 0), 0);
-  const total = h('strong', {}), sum = () => { total.textContent = brl(d.lines.reduce((n, l) => n + (l.qty || 0) * (l.price || 0), 0) + (d.freight || 0) - (d.discount || 0)); };
+  const total = h('strong', {}), pays = h('div', {});
+  const costOf = (parts) => parts.reduce((n, p) => n + (p.qty || 0) * unitCost(byId.get(p.item), byId), 0);
+  const chosen = (item, l) => groupsOf(item).flatMap((g) => (l.pick[g] === 'custom' ? l.custom[g].parts : item.options.find((o) => o.id === l.pick[g])?.parts ?? []));
+  const sum = () => {
+    const value = d.lines.reduce((n, l) => n + (l.qty || 0) * (l.price || 0), 0) + (d.freight || 0) - (d.discount || 0);
+    total.textContent = brl(value);
+    if (!rule) return;
+    const used = [...d.lines.flatMap((l) => { const item = byId.get(l.item); return item ? [...basis(item), ...chosen(item, l)] : []; }), ...d.extras];
+    pays.replaceChildren(priceBox(rule, { total: value, freight: d.freight || 0,
+      materials: costOf(d.extras) + d.lines.reduce((n, l) => { const item = byId.get(l.item); return n + (item ? (l.qty || 0) * (unitCost(item, byId) + costOf(chosen(item, l))) : 0); }, 0),
+      minutes: d.lines.reduce((n, l) => n + (l.qty || 0) * (l.minutes || 0), 0), costless: noCost(used, byId),
+      timeless: d.lines.filter((l) => l.minutes === undefined && !['compra', 'servico'].includes(byId.get(l.item)?.supply)).map((l) => l.description || byId.get(l.item)?.name || 'item sem descrição') }));
+  };
   const linesEl = h('div', {});
   const drawLines = () => {
     linesEl.replaceChildren(...d.lines.map((l, i) => {
@@ -146,9 +160,10 @@ export async function orderForm() {
             drawLines();
           }, { required: true })),
           l.pick[g] === 'custom' && h('div', { className: 'draft' }, field('Como vai ser', text(l.custom[g].name, (v) => { l.custom[g].name = v; }, { required: true, maxLength: 80, placeholder: 'Exemplo: caixa azul com fita' })),
-            h('small', { className: 'mut' }, 'O que usa em cada unidade. Não muda o padrão do produto.'), partsEditor(l.custom[g].parts, items, 'Acrescentar insumo')))),
+            h('small', { className: 'mut' }, 'O que usa em cada unidade. Não muda o padrão do produto.'), partsEditor(l.custom[g].parts, items, 'Acrescentar insumo', () => sum())))),
         field(item ? 'Descrição (opcional)' : 'Descrição', text(l.description, (v) => { l.description = v; }, { required: !item, maxLength: 300, placeholder: item?.name ?? 'O que o cliente pediu' })),
-        h('div', { className: 'pair' }, field('Quantidade', number(l.qty, (v) => { l.qty = v; sum(); }, { min: 0.001, required: true })), field('Preço de cada', price)));
+        h('div', { className: 'pair' }, field('Quantidade', number(l.qty, (v) => { l.qty = v; sum(); }, { min: 0.001, required: true })), field('Preço de cada', price)),
+        rule && field('Tempo para fazer cada um, em minutos', number(l.minutes, (v) => { l.minutes = v; sum(); })));
     }), h('button', { type: 'button', onclick: () => { d.lines.push(lineFor(null)); drawLines(); } }, 'Acrescentar item'));
     sum();
   };
@@ -156,7 +171,7 @@ export async function orderForm() {
   const date = (key) => h('input', { type: 'date', value: d[key], onchange: (e) => { d[key] = e.target.value; } });
   const area = (key, props) => h('textarea', { rows: 3, value: d[key], ...props, oninput: (e) => { d[key] = e.target.value; } });
   const save = attempt(async () => {
-    const body = { ...d, extras: d.extras, lines: d.lines.map((l) => ({ ...(l.item && { item: l.item }), description: l.description, qty: l.qty, price: l.price ?? 0,
+    const body = { ...d, extras: d.extras, lines: d.lines.map((l) => ({ ...(l.item && { item: l.item }), description: l.description, qty: l.qty, price: l.price ?? 0, minutes: l.minutes,
       options: Object.values(l.pick).filter((v) => v && v !== 'custom'), custom: Object.entries(l.pick).filter(([, v]) => v === 'custom').map(([grp]) => ({ grp, ...l.custom[grp] })) })) };
     if (editing) await api(`/pedidos/${from}`, body);
     const id = editing ? from : (await api('/pedidos', { ...body, ...(conv && { lead: conv.conversation.lead_id }) })).id;
@@ -168,9 +183,9 @@ export async function orderForm() {
       h('div', { className: 'pair' }, field('Enviar até', date('shipBy')), field('Data da festa ou de uso', date('eventOn')))),
     linesEl,
     box(field('Personalização e observações', area('notes', { maxLength: 2000, placeholder: 'Nome, tema, cores, aroma' })), field('Endereço de entrega', area('address', { maxLength: 500, rows: 2 })),
-      h('details', { open: d.extras.length > 0 }, h('summary', {}, 'Usar mais algum insumo neste pedido'), partsEditor(d.extras, items, 'Acrescentar insumo'))),
+      h('details', { open: d.extras.length > 0 }, h('summary', {}, 'Usar mais algum insumo neste pedido'), partsEditor(d.extras, items, 'Acrescentar insumo', () => sum()))),
     box(h('div', { className: 'pair' }, field('Frete', number(d.freight, (v) => { d.freight = v; sum(); }, { step: 0.01 })), field('Desconto', number(d.discount, (v) => { d.discount = v; sum(); }, { step: 0.01 }))),
-      h('div', { className: 'line' }, 'Total', total)),
+      h('div', { className: 'line' }, 'Total', total)), pays,
     h('button', { className: 'pri' }, editing ? 'Salvar alterações' : 'Criar pedido'))), { back: editing ? `order/${from}` : from ? `open/${from}` : 'kanban' });
 }
 
@@ -196,20 +211,31 @@ const MOVED = { compra: 'Compra', producao: 'Produção', consumo: 'Usado na pro
 let copy = null;
 export async function itemView() {
   const id = current, isNew = id === 'novo';
-  const [items, history] = await Promise.all([api('/itens'), isNew ? [] : api(`/itens/${id}/historico`)]);
+  const [items, history, rule] = await Promise.all([api('/itens'), isNew ? [] : api(`/itens/${id}/historico`), getRule()]);
   if (view !== 'item' || current !== id) return;
   const old = isNew ? copy : items.find((i) => i.id === id);
   if (!isNew && !old) { toast('Item não encontrado'); return go('stock'); }
   copy = null;
   const plain = (list) => (list ?? []).map((p) => ({ item: p.item, qty: p.qty }));
-  const d = { name: old?.name ?? '', supply: old?.supply ?? 'compra', unit: old?.unit ?? 'un', buyUnit: old?.buy_unit ?? '', buyFactor: old?.buy_factor ?? 1, sells: old?.sells ?? false, price: old?.price ?? undefined, minStock: old?.min_stock || undefined,
+  const d = { name: old?.name ?? '', supply: old?.supply ?? 'compra', unit: old?.unit ?? 'un', buyUnit: old?.buy_unit ?? '', buyFactor: old?.buy_factor ?? 1, sells: old?.sells ?? false, price: old?.price ?? undefined, minStock: old?.min_stock || undefined, minutes: old?.minutes ?? undefined,
     parts: plain(old?.parts), options: (old?.options ?? []).map((o) => ({ grp: o.grp, name: o.name, standard: o.standard, priceAdd: o.priceAdd, parts: plain(o.parts) })) };
-  const others = items.filter((i) => i.id !== id), body = h('div', {});
+  const others = items.filter((i) => i.id !== id), body = h('div', {}), byId = new Map(items.map((i) => [i.id, i]));
+  // Antes da primeira compra, o custo é digitado por unidade de compra, como está na nota.
+  const typed = !old?.bought || isNew;
+  let cost = typed && old?.cost ? clean(old.cost * (old.buy_factor ?? 1)) : undefined;
+  const pays = h('div', {});
   const draw = () => {
     const makes = ['encomenda', 'estoque'].includes(d.supply), sells = d.supply === 'compra' ? d.sells : true;
     const price = can('valores');
     const hint = h('small', {}), note = () => { hint.textContent = d.buyUnit ? `Cada ${d.buyUnit} tem ${num(d.buyFactor || 0)} ${d.unit}` : ''; };
     note();
+    const calc = () => {
+      if (!rule || !sells) return pays.replaceChildren();
+      const now = { supply: d.supply, parts: d.parts, options: d.options, cost: typed ? (cost ?? 0) / (d.buyUnit ? d.buyFactor || 1 : 1) : old.cost };
+      pays.replaceChildren(itemPrice(rule, now, d.minutes, d.price, byId, (v) => { d.price = v; draw(); }));
+    };
+    calc();
+    body.oninput = body.onchange = calc;
     body.replaceChildren(
       box(field('Nome', text(d.name, (v) => { d.name = v; }, { required: true, maxLength: 120 })),
         field('De onde vem', select(d.supply, Object.entries(SUPPLY).map(([k, [label]]) => [k, label]), (v) => { d.supply = v; draw(); }), SUPPLY[d.supply][1]),
@@ -218,14 +244,16 @@ export async function itemView() {
           (d.supply === 'compra' || d.supply === 'estoque') && field('Estoque mínimo', number(d.minStock, (v) => { d.minStock = v; }), 'Abaixo disso, entra na lista de compras ou de produção')),
         d.supply === 'compra' && h('div', { className: 'pair' }, field('Compro em (opcional)', text(d.buyUnit, (v) => { d.buyUnit = v; note(); }, { maxLength: 20, placeholder: 'kg, litro, pacote' }), hint),
           field('Quanto tem em cada', number(d.buyFactor, (v) => { d.buyFactor = v; note(); }, { min: 0.001 }), 'Exemplo: 1000 g em 1 kg')),
+        d.supply === 'compra' && typed && field(`Quanto custa cada ${d.buyUnit || d.unit} (opcional)`, number(cost, (v) => { cost = v; }, { step: 0.01 }), 'Para o que você já tinha. Depois da primeira compra registrada, o custo sai das compras.'),
+        sells && field(d.supply === 'compra' ? 'Tempo para separar e embalar cada um, em minutos' : 'Tempo para fazer cada um, em minutos', number(d.minutes, (v) => { d.minutes = v; }), 'Fez 10 em 2 horas? São 12 minutos cada.'),
         sells && price && field('Preço de venda', number(d.price, (v) => { d.price = v; }, { step: 0.01 }))),
-      makes && box(h('h2', {}, 'Composição'), h('p', { className: 'mut' }, 'O que entra em cada unidade. O mesmo insumo pode servir a vários produtos.'), partsEditor(d.parts, others, 'Acrescentar insumo')),
+      makes && box(h('h2', {}, 'Composição'), h('p', { className: 'mut' }, 'O que entra em cada unidade. O mesmo insumo pode servir a vários produtos.'), partsEditor(d.parts, others, 'Acrescentar insumo', () => body.onchange())),
       sells && box(h('h2', {}, 'Opções do cliente'), h('p', { className: 'mut' }, 'Use quando o cliente escolhe, como recipiente ou embalagem. O padrão já vem marcado no pedido, e sempre dá para fazer diferente em um só pedido.'),
         ...d.options.map((o, i) => h('div', { className: 'draft' },
           h('div', { className: 'pair' }, field('Grupo', text(o.grp, (v) => { o.grp = v; }, { required: true, maxLength: 40, placeholder: 'Embalagem' })), field('Opção', text(o.name, (v) => { o.name = v; }, { required: true, maxLength: 80, placeholder: 'Caixa kraft' }))),
           h('div', { className: 'pair' }, h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!o.standard, onchange: (e) => { if (e.target.checked) for (const x of d.options) if (x.grp.trim() === o.grp.trim()) x.standard = false; o.standard = e.target.checked; draw(); } }), 'É o padrão'),
             price && field('Acréscimo no preço', number(o.priceAdd, (v) => { o.priceAdd = v; }, { step: 0.01 }))),
-          partsEditor(o.parts, others, 'Acrescentar insumo'), h('button', { type: 'button', onclick: () => { d.options.splice(i, 1); draw(); } }, 'Tirar opção'))),
+          partsEditor(o.parts, others, 'Acrescentar insumo', () => body.onchange()), h('button', { type: 'button', onclick: () => { d.options.splice(i, 1); draw(); } }, 'Tirar opção'))),
         h('button', { type: 'button', onclick: () => { d.options.push({ grp: d.options.at(-1)?.grp ?? '', name: '', parts: [], standard: !d.options.length }); draw(); } }, 'Acrescentar opção')));
   };
   draw();
@@ -237,12 +265,89 @@ export async function itemView() {
       quick(`Contei no estoque (${old.unit})`, 'Corrigir saldo', undefined, async (qty) => { await api(`/itens/${id}/contagem`, { qty }); toast('Saldo corrigido'); }),
       history.length > 0 && h('details', {}, h('summary', {}, 'Entradas e saídas'), ...history.map((m) => h('div', { className: 'line' }, h('span', {}, `${MOVED[m.kind]}${m.order ? ` nº ${m.order}` : ''}${m.supplier ? `, ${m.supplier}` : ''} `, h('span', { className: 'mut' }, `${m.user}, ${when(m.created_at)}`)), h('span', {}, `${m.qty > 0 ? '+' : ''}${num(m.qty)}`))))),
     h('form', { onsubmit: attempt(async () => {
-      const r = await api(isNew ? '/itens' : `/itens/${id}`, { ...d, sells: d.supply === 'compra' ? d.sells : true });
+      const r = await api(isNew ? '/itens' : `/itens/${id}`, { ...d, ...(d.supply === 'compra' && typed && cost !== undefined && { cost: cost / (d.buyUnit ? d.buyFactor || 1 : 1) }), sells: d.supply === 'compra' ? d.sells : true });
       toast('Item salvo');
       if (isNew) location.replace(`#item/${r.id}`); else await reload();
-    }) }, body, h('button', { className: 'pri' }, isNew ? 'Cadastrar' : 'Salvar')),
+    }) }, body, pays, h('button', { className: 'pri' }, isNew ? 'Cadastrar' : 'Salvar')),
     !isNew && h('div', { className: 'actions' }, h('button', { onclick: () => { copy = { ...old, name: `${old.name} (cópia)` }; go('item', 'novo'); } }, 'Duplicar'),
       h('button', { onclick: attempt(async () => { if (!confirm(`Tirar ${old.name} do cadastro?`)) return; await api(`/itens/${id}/arquivar`, {}); go('stock'); }) }, 'Tirar do cadastro'))), { back: 'stock' });
+}
+
+/* ---------- Preço ---------- */
+
+// A conta usa o ganho desejado por ela: só a dona a vê. Nos outros perfis, null esconde tudo.
+const getRule = async () => (can('empresa') ? (await api('/empresa')).pricing ?? {} : null);
+// O que entra em cada unidade, sem as opções.
+const basis = (i) => (i.supply === 'compra' ? [{ item: i.id, qty: 1 }] : i.parts ?? []);
+function unitCost(i, byId) {
+  if (!i) return 0;
+  return i.supply === 'compra' ? i.cost ?? 0 : (i.parts ?? []).reduce((n, p) => n + (p.qty || 0) * (byId.get(p.item)?.cost ?? 0), 0);
+}
+const noCost = (parts, byId) => [...new Set(parts.map((p) => byId.get(p.item)).filter((i) => i && !i.cost).map((i) => i.name))];
+const hourText = (n) => (n > 0 ? `Depois de tudo pago, você recebe ${brl(n)} por hora` : 'Depois de tudo pago, não sobra nada pelo seu trabalho');
+const standard = (i) => i.options.filter((o) => o.standard).flatMap((o) => o.parts);
+const VERDICT = { perda: ['Prejuízo', 'warn'], pouco: ['Não paga o seu tempo', 'warn'], justo: ['Paga tudo, com lucro menor', 'mut'], bom: ['Preço bom', 'good'] };
+const line = (label, value, strong) => h('div', { className: 'line' }, h(strong ? 'strong' : 'span', {}, label), h(strong ? 'strong' : 'span', {}, value));
+const doubts = (costless, timeless) => [costless.length > 0 && h('p', { className: 'warn' }, `Sem custo cadastrado: ${costless.join(', ')}. A conta fica menor que a real.`),
+  timeless.length > 0 && h('p', { className: 'warn' }, `Sem tempo informado: ${timeless.join(', ')}. O seu trabalho não entrou na conta.`)];
+const askRule = () => box(h('h2', {}, 'Este preço dá lucro?'), h('p', {}, 'Diga quanto quer ganhar e quantas horas trabalha, e o CRM faz a conta.'), h('div', {}, h('button', { type: 'button', onclick: () => go('prices') }, 'Preencher agora')));
+
+function priceBox(rule, { total, freight, materials, minutes, costless, timeless }) {
+  if (!rule) return '';
+  if (!ready(rule)) return askRule();
+  const r = check(rule, { total, freight, materials, minutes }), s = suggest(rule, { materials, minutes, freight });
+  const sure = !costless.length && !timeless.length;
+  return box(h('h2', {}, 'Este pedido paga?'),
+    // Com dado faltando, só a má notícia é certa: o custo real é ainda maior.
+    (sure || ['perda', 'pouco'].includes(r.level)) && h('strong', { className: VERDICT[r.level][1] }, VERDICT[r.level][0]),
+    r.perHour !== null && h('p', {}, `${hourText(r.perHour)}. A sua meta é ${brl(r.wanted)}.`),
+    h('details', {}, h('summary', {}, 'Ver a conta'), line('Total', brl(total)), freight > 0 && line('Frete', `- ${brl(freight)}`), line('Insumos', `- ${brl(materials)}`), rule.fee > 0 && line(`Taxas (${num(rule.fee)}%)`, `- ${brl(r.fee)}`),
+      line('Parte dos gastos fixos', `- ${brl(r.fixed)}`), line(`Seu trabalho (${num(Math.round(minutes / 6) / 10)} h)`, `- ${brl(r.work)}`), line('Lucro da empresa', brl(r.left), true)),
+    s.price > 0 && r.level !== 'bom' && h('p', {}, `Para chegar à sua meta: ${brl(s.price + freight)}${freight > 0 ? ', já com o frete' : ''}.`), ...doubts(costless, timeless));
+}
+function itemPrice(rule, item, minutes, price, byId, use) {
+  if (!ready(rule)) return askRule();
+  const parts = [...(item.supply === 'compra' ? [] : item.parts), ...standard(item)];
+  const materials = unitCost(item, byId) + standard(item).reduce((n, p) => n + (p.qty || 0) * (byId.get(p.item)?.cost ?? 0), 0);
+  const s = suggest(rule, { materials, minutes: minutes ?? 0 }), r = price > 0 && check(rule, { total: price, materials, minutes: minutes ?? 0 });
+  const costless = [...(item.supply === 'compra' && !item.cost ? ['este item'] : []), ...noCost(parts, byId)], timeless = minutes === undefined && !['compra', 'servico'].includes(item.supply) ? ['este produto'] : [];
+  return box(h('h2', {}, 'Preço mínimo para a sua meta'), h('div', { className: 'line' }, h('strong', { className: 'big' }, brl(s.price)), s.price > (price ?? 0) && h('button', { type: 'button', onclick: () => use(s.price) }, 'Usar este preço')),
+    r && (r.level !== 'bom' || (!costless.length && !timeless.length)) && h('p', { className: VERDICT[r.level][1] }, `Com ${brl(price)}: ${VERDICT[r.level][0].toLowerCase()}${r.perHour !== null ? `. ${hourText(r.perHour)}` : ''}.`),
+    line('Insumos, com as opções padrão', brl(s.materials)), line('Seu trabalho', brl(s.work)), line('Parte dos gastos fixos', brl(s.fixed)), line(`Taxas e lucro (${num(rule.fee + rule.profit)}% do preço)`, brl(Math.max(0, s.price - s.materials - s.work - s.fixed))),
+    ...doubts(costless, timeless));
+}
+export async function pricesView() {
+  const [items, rule] = await Promise.all([api('/itens'), getRule()]);
+  if (view !== 'prices') return;
+  const byId = new Map(items.map((i) => [i.id, i])), d = { earn: rule.earn, fixed: rule.fixed, hours: rule.hours, fee: rule.fee ?? 0, profit: rule.profit ?? 10 };
+  const hint = h('p', { className: 'mut' }), show = () => {
+    const x = { earn: d.earn ?? 0, fixed: d.fixed ?? 0, hours: d.hours };
+    if (!ready(x)) { hint.textContent = ''; return; }
+    const hour = hourly(x);
+    hint.textContent = `Cada hora de trabalho precisa render ${brl(hour.work + hour.fixed)}: ${brl(hour.work)} para você e ${brl(hour.fixed)} para os gastos fixos.`;
+  };
+  const money = (key, props) => number(d[key], (v) => { d[key] = v; show(); }, { required: true, step: 0.01, ...props });
+  show();
+  const rows = items.filter((i) => i.sells).map((i) => {
+    if (!ready(rule)) return null;
+    const materials = unitCost(i, byId) + standard(i).reduce((n, p) => n + p.qty * (byId.get(p.item)?.cost ?? 0), 0);
+    const costless = noCost([...basis(i), ...standard(i)], byId).length > 0, timeless = i.minutes === null && !['compra', 'servico'].includes(i.supply), minutes = i.minutes ?? 0;
+    const s = suggest(rule, { materials, minutes }), r = i.price > 0 ? check(rule, { total: i.price, materials, minutes }) : null;
+    return { i, materials, s, r, doubt: costless ? 'Falta o custo' : timeless ? 'Falta o tempo' : '' };
+  }).filter(Boolean);
+  const cells = (tag, ...v) => v.map((x, n) => h(tag, { className: [1, 4].includes(n) ? 'wide' : '', ...(tag === 'th' && { scope: 'col' }) }, x));
+  frame('Preços', h('main', {},
+    h('details', { open: !ready(rule), className: 'page' }, h('summary', {}, 'Quanto você quer ganhar'), h('form', { onsubmit: attempt(async () => { await api('/empresa/precos', d); toast('Preços recalculados'); await pricesView(); }) },
+      box(h('div', { className: 'pair' }, field('Quero ganhar por mês', money('earn')), field('Horas de trabalho por semana', money('hours', { min: 1, max: 168, step: 'any' }), 'Só as que viram produto: produzir, separar e embalar')),
+        field('Gastos fixos por mês', money('fixed'), 'Aluguel, luz, internet, MEI, transporte. Não inclua insumos.'),
+        h('div', { className: 'pair' }, field('Taxas sobre a venda (%)', money('fee', { max: 90, step: 'any' }), 'Cartão, site de vendas, imposto'), field('Lucro da empresa (%)', money('profit', { max: 90, step: 'any' }), 'Para reserva e crescimento, além do seu ganho')),
+        hint, h('button', { className: 'pri' }, 'Calcular')))),
+    rows.length > 0 && h('table', {}, h('thead', {}, h('tr', {}, ...cells('th', 'Produto', 'Insumos', 'Preço hoje', 'Mínimo para a meta', 'Situação'))),
+      h('tbody', {}, ...rows.map(({ i, materials, s, r, doubt }) => h('tr', {}, ...cells('td', h('button', { className: 'link', onclick: () => go('item', i.id) }, i.name), brl(materials), h('span', { className: !doubt && r && ['perda', 'pouco'].includes(r.level) ? 'warn' : '' }, i.price != null ? brl(i.price) : 'Sem preço'),
+        doubt ? h('span', { className: 'warn' }, doubt) : h('span', {}, brl(s.price), ' ', s.price > (i.price ?? 0) && h('button', { className: 'link', 'aria-label': `Usar o preço mínimo em ${i.name}`, onclick: attempt(async () => { if (!confirm(`Mudar o preço de ${i.name} para ${brl(s.price)}?`)) return; await api(`/itens/${i.id}/preco`, { price: s.price }); await pricesView(); }) }, 'Usar')),
+        doubt || !r ? '' : h('span', { className: VERDICT[r.level][1] }, VERDICT[r.level][0])))))),
+    ready(rule) && !rows.length && h('p', { className: 'mut' }, 'Cadastre em Estoque o que você vende para ver os preços.'),
+    rows.length > 0 && h('p', { className: 'mut' }, 'Conta feita com o custo médio das suas compras e as opções padrão. Quando um insumo sobe, o preço mínimo sobe também. Se o cliente paga mais, mantenha o seu preço.')));
 }
 
 /* ---------- Compras ---------- */

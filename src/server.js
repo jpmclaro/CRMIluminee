@@ -24,12 +24,12 @@ const list = (items, maxItems = 100, minItems = 0) => ({ type: 'array', items, m
 const date = { anyOf: [{ type: 'string', format: 'date' }, { type: 'string', maxLength: 0 }] };
 const parts = list(body({ item: uuid, qty }), 50);
 const itemBody = body({
-  name: str(120, 1), unit: str(10, 1), buyUnit: str(20), buyFactor: qty, supply: { type: 'string', enum: ['compra', 'estoque', 'encomenda', 'servico'] }, sells: flag, price: money, minStock: money,
+  name: str(120, 1), unit: str(10, 1), buyUnit: str(20), buyFactor: qty, supply: { type: 'string', enum: ['compra', 'estoque', 'encomenda', 'servico'] }, sells: flag, price: money, minStock: money, minutes: number(0, 100_000), cost: money,
   parts, options: list(body({ grp: str(40, 1), name: str(80, 1), standard: flag, priceAdd: money, parts }, ['grp', 'name', 'parts'])),
 }, ['name', 'unit', 'supply', 'sells']);
 const orderFields = {
   customer: str(120), eventOn: date, shipBy: date, address: str(500), notes: str(2000), freight: money, discount: money, extras: parts,
-  lines: list(body({ item: uuid, description: str(300), options: list(uuid, 20), custom: list(body({ grp: str(40, 1), name: str(80, 1), parts }), 20), qty, price: money }, ['qty', 'price']), 50, 1),
+  lines: list(body({ item: uuid, description: str(300), options: list(uuid, 20), custom: list(body({ grp: str(40, 1), name: str(80, 1), parts }), 20), qty, price: money, minutes: number(0, 100_000) }, ['qty', 'price']), 50, 1),
 };
 
 export async function createServer({ db, inbox, agent, whatsapp, instagram, media, meta = {}, secureUrl, secure = false, logger = false }) {
@@ -189,6 +189,8 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     post('/itens/:id/contagem', 'estoque', body({ qty: money }), (req) => stock.count(req.user, req.params.id, req.body.qty));
     post('/itens/:id/produzir', 'estoque', body({ qty }), (req) => stock.produce(req.user, req.params.id, req.body.qty));
 
+    post('/itens/:id/preco', 'empresa', body({ price: money }), (req) => stock.setPrice(req.user, req.params.id, req.body.price));
+
     read('/compras', ['estoque'], (req) => stock.shopping(req.user));
     post('/compras', 'estoque', body({ supplier: str(120), expectedOn: date, freight: money, received: flag, lines: list(body({ item: uuid, qty, amount: money }), 100, 1) }, ['lines']), (req) => stock.buy(req.user, req.body));
     post('/compras/:id/receber', 'estoque', null, (req) => stock.receive(req.user, req.params.id));
@@ -207,6 +209,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
 
     read('/empresa', ['empresa'], (req) => orders.settings(req.user));
     post('/empresa', 'empresa', body({ mode: { type: 'string', enum: ['producao', 'revenda'] }, deposit: flag }), (req) => orders.setSettings(req.user, req.body));
+    post('/empresa/precos', 'empresa', body({ earn: money, fixed: money, hours: number(1, 168), fee: number(0, 90), profit: number(0, 90) }), (req) => orders.setPricing(req.user, req.body));
     api.post('/agente', {
       ...needs('assistente'),
       schema: { body: body({

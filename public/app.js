@@ -1,4 +1,4 @@
-import { buyingForm, canMove, companyBox, itemView, moveOrder, orderCard, orderForm, orderView, shoppingView, stockView } from './negocio.js';
+import { buyingForm, canMove, companyBox, itemView, moveOrder, orderCard, orderForm, orderView, pricesView, shoppingView, stockView } from './negocio.js';
 
 const root = document.getElementById('app');
 const STATUS = { novo: 'Novo', em_conversa: 'Em conversa', orcamento: 'Orçamento', fechado: 'Fechado', perdido: 'Perdido' };
@@ -55,7 +55,7 @@ function loginView() {
 }
 const can = (p) => !!me?.permissions.includes(p);
 // Cada tela e a permissão que ela pede. Quem manda é o servidor: aqui só se esconde o que não abre.
-const VIEWS = { inbox: ['Conversas', 'conversas'], kanban: ['Kanban', 'pedidos'], shopping: ['Compras', 'estoque'], stock: ['Estoque', 'estoque'], clients: ['Clientes', 'conversas'], agent: ['Assistente', 'assistente'], channels: ['Canais', 'canais'], team: ['Equipe', 'equipe'] };
+const VIEWS = { inbox: ['Conversas', 'conversas'], kanban: ['Kanban', 'pedidos'], shopping: ['Compras', 'estoque'], stock: ['Estoque', 'estoque'], prices: ['Preços', 'empresa'], clients: ['Clientes', 'conversas'], agent: ['Assistente', 'assistente'], channels: ['Canais', 'canais'], team: ['Equipe', 'equipe'] };
 // Telas abertas a partir de outra: [de onde, permissão, desenho].
 const INNER = { open: ['inbox', 'conversas'], order: ['kanban', 'pedidos', orderView], neworder: ['kanban', 'pedidos-editar', orderForm], editorder: ['kanban', 'pedidos-editar', orderForm], item: ['stock', 'estoque', itemView], buying: ['shopping', 'estoque', buyingForm] };
 // No celular cabem três na barra; o resto fica em Mais.
@@ -311,6 +311,7 @@ async function draw() {
   else if (view === 'kanban') await kanbanView();
   else if (view === 'shopping') await shoppingView();
   else if (view === 'stock') await stockView();
+  else if (view === 'prices') await pricesView();
   else if (INNER[view]) await INNER[view][2]();
   else if (view === 'clients') await clientsView();
   else if (view === 'team') await teamView();

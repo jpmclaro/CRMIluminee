@@ -18,7 +18,7 @@ form.login { margin:auto; width:min(360px,90%); display:grid; gap:12px; }
 .item { display:block; width:100%; text-align:left; margin-bottom:10px; }
 .row { display:flex; justify-content:space-between; gap:8px; }
 .item p { margin:4px 0; color:var(--mut); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.mut { color:var(--mut); font-size:15px; } .warn { color:var(--warn); font-size:15px; }
+.mut { color:var(--mut); font-size:15px; } .warn { color:var(--warn); font-size:15px; } .good { color:var(--good); font-size:15px; }
 .msg { max-width:85%; width:fit-content; padding:9px 13px; border-radius:14px; background:var(--card); border:1px solid var(--line); margin-bottom:8px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .msg.mine { margin-left:auto; background:var(--soft); }
 .msg small { display:block; color:var(--mut); }
