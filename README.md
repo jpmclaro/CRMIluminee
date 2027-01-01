@@ -26,7 +26,7 @@ Quem cria a empresa é a dona. Em Equipe, ela adiciona pessoas, escolhe o perfil
 - Dona: tudo.
 - Atendimento: Conversas, Kanban, Clientes e Assistente. Cria pedidos e registra pagamentos.
 - Produção: pedidos sem os valores de venda, Compras e Estoque. Move o pedido de Comprar insumos até Enviado.
-- Financeiro: já existe no banco, mas só será oferecido quando houver tela para ele.
+- Financeiro: pedidos, sem mudar itens nem etapas, pagamentos e a tela Financeiro.
 
 As permissões ficam em `src/roles.js`. Toda rota em `/api` declara a que exige; sem isso, o servidor não sobe.
 
@@ -50,6 +50,10 @@ O assistente ainda não consulta nem muda pedidos.
 Em Preços, a dona diz quanto quer ganhar por mês, quantas horas trabalha por semana, os gastos fixos, as taxas e o lucro. Cada produto informa o tempo de fazer uma unidade. Preço mínimo = (insumos + tempo × valor da hora) ÷ (1 − taxas − lucro). O valor da hora é o ganho mais os gastos fixos, divididos pelas horas do mês.
 
 O pedido mostra a mesma conta com a embalagem, o tempo, o frete e o desconto dele. Falta de custo ou de tempo aparece como aviso. Só a dona vê essa conta. Ela fica em `public/preco.js`.
+
+## Financeiro
+
+Mostra quanto sobrou no mês: o que foi recebido menos os gastos da empresa. O que foi para a casa aparece à parte. Conta o dia em que o dinheiro entrou ou saiu. Pagamentos de pedidos e compras pagas entram sozinhos; o resto é lançado na tela. Conta que se repete cria a do mês seguinte quando é paga. Lançamento errado é estornado, nunca apagado.
 
 ## Senhas
 
