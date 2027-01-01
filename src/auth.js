@@ -18,7 +18,7 @@ async function verify(password, stored) {
 const dummy = `${'00'.repeat(16)}:${'00'.repeat(64)}`;
 
 export async function login(db, email, password) {
-  const { rows: [u] } = await db.pool.query('select * from users where email = $1', [email.trim().toLowerCase()]);
+  const { rows: [u] } = await db.pool.query('select id, password_hash from users where email = $1 and active', [email.trim().toLowerCase()]);
   const ok = await verify(password, u?.password_hash ?? dummy);
   if (!u || !ok) return null;
   const token = crypto.randomBytes(32).toString('base64url');
@@ -29,9 +29,9 @@ export async function login(db, email, password) {
 export async function userFor(db, token) {
   if (!token) return null;
   const { rows: [u] } = await db.pool.query(
-    `select u.id, u.name, u.tenant_id as "tenantId", t.name as tenant
+    `select u.id, u.name, u.role, u.tenant_id as "tenantId", t.name as tenant
      from sessions s join users u on u.id = s.user_id join tenants t on t.id = u.tenant_id
-     where s.token_hash = $1 and s.expires_at > now()`, [sha(token)]);
+     where s.token_hash = $1 and s.expires_at > now() and u.active`, [sha(token)]);
   return u ?? null;
 }
 
@@ -51,7 +51,7 @@ export async function createTenant(client, { tenant, name, email, password }) {
   const hash = await hashPassword(password);
   const { rows: [t] } = await client.query('insert into tenants (name) values ($1) returning id', [tenant]);
   const { rows: [u] } = await client.query(
-    'insert into users (tenant_id, email, name, password_hash) values ($1, $2, $3, $4) returning id',
+    "insert into users (tenant_id, email, name, password_hash, role) values ($1, $2, $3, $4, 'dona') returning id",
     [t.id, email.trim().toLowerCase(), name, hash]);
   return { tenantId: t.id, userId: u.id };
 }

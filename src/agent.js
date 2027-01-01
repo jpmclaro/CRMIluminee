@@ -278,9 +278,9 @@ export function createAgent(db, inbox, { local, cloud } = {}) {
       if (!a) throw new Refused('Isto já foi resolvido');
       if (!approve) return { ok: true };
       try {
-        if (a.change?.campo === 'situacao') await inbox.setStatus(user.tenantId, a.conversation_id, a.change.para);
-        else if (a.change?.campo === 'lead') await inbox.setLead(user.tenantId, a.conversation_id, a.change.para);
-        else await inbox.reply(user.tenantId, a.conversation_id, a.body, 'agente');
+        if (a.change?.campo === 'situacao') await inbox.setStatus(user.tenantId, a.conversation_id, a.change.para, user.id);
+        else if (a.change?.campo === 'lead') await inbox.setLead(user.tenantId, a.conversation_id, a.change.para, user.id);
+        else await inbox.reply(user.tenantId, a.conversation_id, a.body, 'agente', null, user.id);
       } catch (e) {
         await db.tenant(user.tenantId, (c) => c.query("update agent_actions set status = 'proposta' where id = $1", [id]));
         throw e;

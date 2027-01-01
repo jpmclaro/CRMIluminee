@@ -1,3 +1,5 @@
+import { can } from './roles.js';
+
 const H = 3600e3;
 export class Refused extends Error {}
 
@@ -13,7 +15,7 @@ export function replyWindow({ kind, last_inbound_at, already_replied }, now = ne
 
 const SELECT = `
   select c.id, c.kind, c.external_id, c.channel_id, c.last_inbound_at, c.last_message_at, c.last_direction,
-    l.id as lead_id, l.is_lead, l.name, l.status, l.origin, l.origin_ref, ch.kind as channel_kind, ch.external_id as channel_external_id,
+    l.id as lead_id, l.is_lead, l.name, l.status, l.origin, l.origin_ref, l.owner_id, (select name from users u where u.tenant_id = l.tenant_id and u.id = l.owner_id) as owner, ch.kind as channel_kind, ch.external_id as channel_external_id,
     exists (select 1 from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id
       and m.direction = 'saida' and m.status <> 'falhou') as already_replied,
     (select coalesce(nullif(body, ''), '[' || (media->>'kind') || ']') from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id order by seq desc limit 1) as preview
@@ -30,6 +32,8 @@ export function createInbox(db, adapters) {
     if (!r) throw new Refused('Conversa não encontrada');
     return view(r);
   };
+  const log = (c, tenantId, userId, leadId, kind, detail) => userId && c.query(
+    'insert into events (tenant_id, user_id, lead_id, kind, detail) values ($1, $2, $3, $4, $5)', [tenantId, userId, leadId, kind, detail]);
   const inbox = {
     // Chamado pelos canais. Repetir o mesmo aviso não duplica a mensagem.
     receive: (tenantId, channelId, m) => db.tenant(tenantId, async (c) => {
@@ -71,7 +75,7 @@ export function createInbox(db, adapters) {
         `${SELECT} where ($1::text is null or l.status = $1) and (not $2::boolean or (c.last_direction = 'entrada' and l.status <> 'perdido'))
          and ($3::text is null or strpos(${plain('l.name')}, ${plain('$3')}) > 0)
          and ($4::boolean is null or l.is_lead = $4)
-         order by c.last_message_at desc nulls last limit 200`, [status ?? null, !!waiting, search || null, lead]);
+         order by c.last_message_at desc nulls last limit 1000`, [status ?? null, !!waiting, search || null, lead]);
       // Com o prazo vencido não há o que responder por aqui: fica só em todos os leads.
       return rows.map(view).filter((c) => !waiting || c.window.open);
     }),
@@ -88,9 +92,13 @@ export function createInbox(db, adapters) {
     open: (tenantId, id) => db.tenant(tenantId, async (c) => {
       const conversation = await one(c, id);
       const { rows } = await c.query(
-        `select id, direction, author, body, status, error, created_at, media - 'file' as media from
-         (select * from messages where conversation_id = $1 order by seq desc limit 200) m order by seq`, [id]);
-      return { conversation, messages: rows };
+        `select m.id, direction, author, body, status, error, created_at, media - 'file' as media, u.name as user from
+         (select * from messages where conversation_id = $1 order by seq desc limit 200) m
+         left join users u on u.tenant_id = m.tenant_id and u.id = m.user_id order by seq`, [id]);
+      const { rows: events } = await c.query(
+        `select e.kind, e.detail, e.created_at, u.name as user from events e join users u on u.tenant_id = e.tenant_id and u.id = e.user_id
+         where e.lead_id = $1 order by e.id desc limit 20`, [conversation.lead_id]);
+      return { conversation, messages: rows, events };
     }),
 
     setMedia: (tenantId, messageId, media) => db.tenant(tenantId, (c) =>
@@ -101,9 +109,10 @@ export function createInbox(db, adapters) {
       return r.media;
     }),
 
-    setLead: (tenantId, id, lead) => db.tenant(tenantId, async (c) => {
+    setLead: (tenantId, id, lead, userId = null) => db.tenant(tenantId, async (c) => {
       const conv = await one(c, id);
       await c.query('update leads set is_lead = $2 where id = $1', [conv.lead_id, lead]);
+      if (conv.is_lead !== lead) await log(c, tenantId, userId, conv.lead_id, 'lead', { para: lead });
       return one(c, id);
     }),
 
@@ -113,13 +122,23 @@ export function createInbox(db, adapters) {
       if (history) await c.query('update channels set known_at = now() where id = $1', [channelId]);
     }),
 
-    setStatus: (tenantId, id, status) => db.tenant(tenantId, async (c) => {
+    setStatus: (tenantId, id, status, userId = null) => db.tenant(tenantId, async (c) => {
       const conv = await one(c, id);
       await c.query('update leads set status = $2 where id = $1', [conv.lead_id, status]);
+      if (conv.status !== status) await log(c, tenantId, userId, conv.lead_id, 'situacao', { de: conv.status, para: status });
       return one(c, id);
     }),
 
-    async reply(tenantId, id, text, author = 'usuaria', media = null) {
+    setOwner: (tenantId, id, ownerId, userId) => db.tenant(tenantId, async (c) => {
+      const conv = await one(c, id);
+      const { rows: [o] } = ownerId ? await c.query('select name, role from users where tenant_id = $1 and id = $2 and active', [tenantId, ownerId]) : { rows: [] };
+      if (ownerId && !(o && can(o.role, 'conversas'))) throw new Refused('Escolha alguém que atende clientes');
+      await c.query('update leads set owner_id = $2 where id = $1', [conv.lead_id, ownerId]);
+      if (conv.owner_id !== ownerId) await log(c, tenantId, userId, conv.lead_id, 'responsavel', { para: o?.name ?? null });
+      return one(c, id);
+    }),
+
+    async reply(tenantId, id, text, author = 'usuaria', media = null, userId = null) {
       text = text?.trim() ?? '';
       if (!text && !media) throw new Refused('Escreva a mensagem');
       const { conv, msg } = await db.tenant(tenantId, async (c) => {
@@ -134,8 +153,8 @@ export function createInbox(db, adapters) {
         if (media && conv.channel_kind !== 'demo' && !adapters[conv.channel_kind].media)
           throw new Refused('O envio de arquivos ainda não funciona neste canal');
         const { rows: [msg] } = await c.query(
-          `insert into messages (tenant_id, conversation_id, direction, author, body, status, media)
-           values ($1, $2, 'saida', $3, $4, 'enviando', $5) returning id`, [tenantId, id, author, text, media]);
+          `insert into messages (tenant_id, conversation_id, direction, author, body, status, media, user_id)
+           values ($1, $2, 'saida', $3, $4, 'enviando', $5, $6) returning id`, [tenantId, id, author, text, media, userId]);
         return { conv, msg };
       });
       let sent, error;
@@ -150,6 +169,8 @@ export function createInbox(db, adapters) {
         if (error) return;
         await c.query("update conversations set last_direction = 'saida', last_message_at = now() where id = $1", [id]);
         await c.query("update leads set status = 'em_conversa' where id = $1 and status = 'novo'", [conv.lead_id]);
+        // Quem responde primeiro fica responsável, até alguém mudar.
+        if (userId) await c.query('update leads set owner_id = $2 where id = $1 and owner_id is null', [conv.lead_id, userId]);
       });
       if (error) throw new Refused('A mensagem não foi enviada. Tente de novo.');
       return inbox.open(tenantId, id);
