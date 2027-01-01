@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { changePassword, login, logout, userFor } from './auth.js';
 import { Refused } from './inbox.js';
 import { MAX } from './media.js';
+import { createTeam } from './team.js';
+import { ALL, AVAILABLE, can, permissions } from './roles.js';
 import { validSignature } from './channels/instagram.js';
 
 const uuid = { type: 'string', format: 'uuid' };
@@ -68,17 +70,26 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     return { ok: true };
   });
 
+  const team = createTeam(db);
+  const needs = (permission) => ({ config: { permission } });
+  const LOGGED = 'entrou';
   app.register(async (api) => {
+    // Rota sem permissão declarada nem sobe: assim nenhuma tela nova nasce aberta a todos os perfis.
+    api.addHook('onRoute', ({ url, config }) => {
+      if (config?.permission !== LOGGED && !ALL.includes(config?.permission)) throw new Error(`Falta a permissão da rota ${url}`);
+    });
     api.addHook('onRequest', async (req, reply) => {
       req.user = await userFor(db, req.cookies.sessao);
       if (!req.user) return reply.code(401).send({ error: 'Entre de novo' });
+      const { permission } = req.routeOptions.config;
+      if (permission !== LOGGED && !can(req.user.role, permission)) return reply.code(403).send({ error: 'O seu perfil não tem acesso a isto' });
     });
-    api.post('/sair', async (req, reply) => {
+    api.post('/sair', needs(LOGGED), async (req, reply) => {
       await logout(db, req.cookies.sessao);
       reply.clearCookie('sessao', { path: '/' });
       return { ok: true };
     });
-    api.post('/senha', { schema: { body: body({ current: str(200, 1), next: str(200, 1) }) } }, async (req, reply) => {
+    api.post('/senha', { ...needs(LOGGED), schema: { body: body({ current: str(200, 1), next: str(200, 1) }) } }, async (req, reply) => {
       const key = `senha:${req.user.id}`;
       if (blocked(key)) return reply.code(429).send({ error: 'Muitas tentativas. Espere 15 minutos.' });
       if (req.body.next.length < 10) throw new Refused('A nova senha precisa ter pelo menos 10 caracteres');
@@ -86,18 +97,19 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
       attempts.delete(key);
       return { ok: true };
     });
-    api.get('/eu', async (req) => ({ name: req.user.name, tenant: req.user.tenant, secureUrl }));
+    api.get('/eu', needs(LOGGED), async (req) => ({ id: req.user.id, name: req.user.name, role: req.user.role, permissions: permissions(req.user.role), tenant: req.user.tenant, secureUrl }));
     api.get('/conversas', {
+      ...needs('conversas'),
       schema: { querystring: { type: 'object', properties: { status, waiting: { type: 'boolean' }, lead: { type: 'boolean' }, search: str(100) } } },
     }, (req) => inbox.list(req.user.tenantId, req.query));
-    api.get('/conversas/:id', { schema: { params } }, (req) => inbox.open(req.user.tenantId, req.params.id));
-    api.post('/conversas/:id/responder', { schema: { params, body: body({ text: str(4000, 1) }) } },
-      (req) => inbox.reply(req.user.tenantId, req.params.id, req.body.text));
+    api.get('/conversas/:id', { ...needs('conversas'), schema: { params } }, (req) => inbox.open(req.user.tenantId, req.params.id));
+    api.post('/conversas/:id/responder', { ...needs('conversas'), schema: { params, body: body({ text: str(4000, 1) }) } },
+      (req) => inbox.reply(req.user.tenantId, req.params.id, req.body.text, 'usuaria', null, req.user.id));
     // O arquivo vem puro no corpo; legenda e nome vão codificados no cabeçalho.
     api.register(async (up) => {
       up.removeAllContentTypeParsers();
       up.addContentTypeParser('*', (req, stream, done) => done(null, stream));
-      up.post('/conversas/:id/midia', { schema: { params }, bodyLimit: MAX }, async (req) => {
+      up.post('/conversas/:id/midia', { ...needs('conversas'), schema: { params }, bodyLimit: MAX }, async (req) => {
         const t = req.user.tenantId;
         const text = (key) => { try { return decodeURIComponent(req.headers[key] ?? ''); } catch { return ''; } };
         const { conversation: c } = await inbox.open(t, req.params.id);
@@ -105,25 +117,33 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
         if (!c.is_lead) throw new Refused('Marque o contato como lead para responder pelo CRM');
         if (!req.body) throw new Refused('Escolha um arquivo');
         const file = await media.fromUser(t, req.body, req.headers['content-type'], text('x-nome'));
-        return inbox.reply(t, req.params.id, file.kind === 'audio' ? '' : text('x-legenda').slice(0, 1000), 'usuaria', file);
+        return inbox.reply(t, req.params.id, file.kind === 'audio' ? '' : text('x-legenda').slice(0, 1000), 'usuaria', file, req.user.id);
       });
     });
-    api.get('/midias/:id', { schema: { params } }, async (req, reply) => {
+    api.get('/midias/:id', { ...needs('conversas'), schema: { params } }, async (req, reply) => {
       const m = await inbox.media(req.user.tenantId, req.params.id);
       const inline = !m.file.endsWith('.bin');
       reply.header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(m.name || m.file)}`)
         .header('cache-control', 'private, max-age=86400');
       return reply.sendFile(m.file, path.dirname(media.path(req.user.tenantId, m.file)), { cacheControl: false });
     });
-    api.post('/conversas/:id/situacao', { schema: { params, body: body({ status }) } },
-      (req) => inbox.setStatus(req.user.tenantId, req.params.id, req.body.status));
-    api.post('/conversas/:id/lead', { schema: { params, body: body({ lead: { type: 'boolean' } }) } },
-      (req) => inbox.setLead(req.user.tenantId, req.params.id, req.body.lead));
-    api.get('/canais', (req) => db.tenant(req.user.tenantId, async (c) => {
+    api.post('/conversas/:id/situacao', { ...needs('conversas'), schema: { params, body: body({ status }) } },
+      (req) => inbox.setStatus(req.user.tenantId, req.params.id, req.body.status, req.user.id));
+    api.post('/conversas/:id/lead', { ...needs('conversas'), schema: { params, body: body({ lead: { type: 'boolean' } }) } },
+      (req) => inbox.setLead(req.user.tenantId, req.params.id, req.body.lead, req.user.id));
+    api.get('/atendentes', needs('conversas'), (req) => team.attendants(req.user));
+    api.post('/conversas/:id/responsavel', { ...needs('conversas'), schema: { params, body: body({ user: { anyOf: [uuid, { type: 'null' }] } }) } },
+      (req) => inbox.setOwner(req.user.tenantId, req.params.id, req.body.user, req.user.id));
+    const role = { type: 'string', enum: AVAILABLE };
+    api.get('/equipe', needs('equipe'), async (req) => ({ people: await team.list(req.user), roles: AVAILABLE }));
+    api.post('/equipe', { ...needs('equipe'), schema: { body: body({ name: str(100, 1), email: str(200, 3), role }) } }, (req) => team.add(req.user, req.body));
+    api.post('/equipe/:id', { ...needs('equipe'), schema: { params, body: body({ role, active: { type: 'boolean' } }, []) } }, (req) => team.update(req.user, req.params.id, req.body));
+    api.post('/equipe/:id/senha', { ...needs('equipe'), schema: { params } }, (req) => team.resetPassword(req.user, req.params.id));
+    api.get('/canais', needs('canais'), (req) => db.tenant(req.user.tenantId, async (c) => {
       const { rows } = await c.query("select id, kind, name, known_at, (select count(*)::int from known_contacts k where k.channel_id = channels.id) as known from channels where kind in ('whatsapp_qr', 'instagram')");
       return rows.map((r) => (r.kind === 'instagram' ? { ...r, state: 'conectado' } : { ...r, ...whatsapp.status(r.id) }));
     }));
-    api.post('/canais/whatsapp', async (req) => {
+    api.post('/canais/whatsapp', needs('canais'), async (req) => {
       const t = req.user.tenantId;
       const id = await db.tenant(t, async (c) => {
         await c.query('select pg_advisory_xact_lock(hashtextextended($1, 1))', [t]);
@@ -133,19 +153,20 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
       await whatsapp.start(t, id);
       return { id, ...whatsapp.status(id) };
     });
-    api.post('/canais/:id/desconectar', { schema: { params } }, async (req) => {
+    api.post('/canais/:id/desconectar', { ...needs('canais'), schema: { params } }, async (req) => {
       const { rowCount } = await db.tenant(req.user.tenantId, (c) => c.query("select 1 from channels where id = $1 and kind = 'whatsapp_qr'", [req.params.id]));
       if (!rowCount) throw new Refused('Canal não encontrado');
       await whatsapp.disconnect(req.params.id);
       return { ok: true };
     });
     api.post('/agente', {
+      ...needs('assistente'),
       schema: { body: body({
         text: str(2000, 1),
         history: { type: 'array', maxItems: 10, items: body({ role: { type: 'string', enum: ['user', 'assistant'] }, content: str(4000), engine: { type: 'string', enum: ['local', 'nuvem', 'crm'] } }, ['role', 'content']) },
       }, ['text']) },
     }, (req) => agent.ask(req.user, req.body.text, req.body.history));
-    api.post('/agente/rascunhos/:id', { schema: { params, body: body({ approve: { type: 'boolean' }, text: str(4000) }, ['approve']) } },
+    api.post('/agente/rascunhos/:id', { ...needs('assistente'), schema: { params, body: body({ approve: { type: 'boolean' }, text: str(4000) }, ['approve']) } },
       (req) => agent.decide(req.user, req.params.id, req.body.approve, req.body.text));
   }, { prefix: '/api' });
   return app;

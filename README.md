@@ -19,6 +19,16 @@ O WhatsApp se conecta na aba Canais. Quem já tinha conversa ou está salvo na a
 
 `git pull` e depois `docker compose up -d --build`. O banco se atualiza sozinho e os dados ficam.
 
+## Equipe e perfis
+
+Quem cria a empresa é a dona. Em Equipe, ela adiciona pessoas, escolhe o perfil, bloqueia o acesso e cria senha nova. A senha aparece uma única vez.
+
+- Dona: tudo.
+- Atendimento: Conversas, Kanban, Clientes e Assistente.
+- Produção e Financeiro: já existem no banco, mas só serão oferecidos quando houver telas para eles.
+
+As permissões ficam em `src/roles.js`. Toda rota em `/api` declara a que exige; sem isso, o servidor não sobe.
+
 ## Senhas
 
 Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run --rm app npm run redefinir-senha -- email@exemplo.com`
@@ -59,7 +69,8 @@ Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM ac
 - `src/engines.js`: LLM local e Claude.
 - `src/agent.js`: funções do assistente e escolha do motor. Ele só propõe: enviar mensagem, mudar situação e mexer na lista dependem da confirmação da usuária.
 - `src/facts.js`: acha preço, desconto, frete e prazo em um rascunho que ela não informou, para avisar na tela.
-- `public/`: telas, sem etapa de compilação.
+- `src/team.js`: pessoas da equipe. A tabela `users` não tem separação automática por empresa: as consultas filtram aqui.
+- `public/`: telas, sem etapa de compilação. Cores e fonte ficam só em `tema.css`.
 
 ## Andamento da etapa 1
 
