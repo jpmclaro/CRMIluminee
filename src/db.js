@@ -1,5 +1,9 @@
 import pg from 'pg';
 
+// Quantidades e valores cabem com folga em Number. Data sem hora fica como texto, para não mudar de dia com o fuso.
+pg.types.setTypeParser(pg.types.builtins.NUMERIC, Number);
+pg.types.setTypeParser(pg.types.builtins.DATE, (d) => d);
+
 export function createDb(url) {
   const pool = new pg.Pool({ connectionString: url });
   return {

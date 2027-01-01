@@ -24,10 +24,26 @@ O WhatsApp se conecta na aba Canais. Quem já tinha conversa ou está salvo na a
 Quem cria a empresa é a dona. Em Equipe, ela adiciona pessoas, escolhe o perfil, bloqueia o acesso e cria senha nova. A senha aparece uma única vez.
 
 - Dona: tudo.
-- Atendimento: Conversas, Kanban, Clientes e Assistente.
-- Produção e Financeiro: já existem no banco, mas só serão oferecidos quando houver telas para eles.
+- Atendimento: Conversas, Kanban, Clientes e Assistente. Cria pedidos e registra pagamentos.
+- Produção: pedidos sem os valores de venda, Compras e Estoque. Move o pedido de Comprar insumos até Enviado.
+- Financeiro: já existe no banco, mas só será oferecido quando houver tela para ele.
 
 As permissões ficam em `src/roles.js`. Toda rota em `/api` declara a que exige; sem isso, o servidor não sobe.
+
+## Pedidos, compras e estoque
+
+Um só cadastro serve a quem revende e a quem produz. Cada item diz de onde vem:
+
+- Comprado pronto: mercadoria, matéria-prima ou embalagem. Pode ser comprado em kg e usado em g.
+- Feito para cada pedido: uma vela com cera e essência. O pedido usa os insumos ao entrar em produção.
+- Feito antes: um home spray em estoque. Registrar a produção tira os insumos e põe o produto no estoque.
+- Serviço: sem estoque.
+
+Recipiente e embalagem são opções do produto, com um padrão já marcado. "Outra, só neste pedido" troca a opção e os insumos daquele pedido, sem mudar o cadastro.
+
+Compras mostra o que falta para os pedidos confirmados, pelo prazo de envio, e para o estoque mínimo. O frete entra no custo médio. Faltar saldo avisa, mas não impede produzir. Em Conta, a dona escolhe se a empresa produz ou só revende e se o pedido espera o primeiro pagamento.
+
+O assistente ainda não consulta nem muda pedidos.
 
 ## Senhas
 
@@ -70,7 +86,9 @@ Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM ac
 - `src/agent.js`: funções do assistente e escolha do motor. Ele só propõe: enviar mensagem, mudar situação e mexer na lista dependem da confirmação da usuária.
 - `src/facts.js`: acha preço, desconto, frete e prazo em um rascunho que ela não informou, para avisar na tela.
 - `src/team.js`: pessoas da equipe. A tabela `users` não tem separação automática por empresa: as consultas filtram aqui.
-- `public/`: telas, sem etapa de compilação. Cores e fonte ficam só em `tema.css`.
+- `src/stock.js`: itens, compras, produção e saldo. Só `move()` muda o saldo, sempre com um movimento registrado.
+- `src/orders.js`: pedidos, etapas e pagamentos.
+- `public/`: telas, sem etapa de compilação. `negocio.js` tem pedidos, compras e estoque. Cores e fonte ficam só em `tema.css`.
 
 ## Andamento da etapa 1
 

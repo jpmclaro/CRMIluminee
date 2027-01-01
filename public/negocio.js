@@ -1,0 +1,312 @@
+// Pedidos, compras e estoque. As peças comuns das telas vêm de app.js.
+import { api, attempt, can, current, frame, go, h, me, mediaUrl, toast, view, when } from './app.js';
+
+export const brl = (n) => Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const num = (n) => Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 3 });
+const day = (d) => d && d.split('-').reverse().slice(0, 2).join('/');
+const today = () => new Date().toLocaleDateString('sv-SE');
+const daysTo = (d) => Math.round((Date.parse(d) - Date.parse(today())) / 864e5);
+const clean = (n) => Math.round(n * 1000) / 1000;
+const SUPPLY = {
+  compra: ['Comprado pronto', 'Mercadoria de revenda, matéria-prima ou embalagem. Tem estoque.'],
+  encomenda: ['Feito para cada pedido', 'Não fica em estoque. O pedido usa os insumos da composição.'],
+  estoque: ['Feito antes, para ter em estoque', 'Você registra a produção: os insumos saem e o produto entra no estoque.'],
+  servico: ['Serviço', 'Sem estoque. Exemplo: arte ou montagem.'],
+};
+const stocked = (i) => ['compra', 'estoque'].includes(i?.supply);
+const field = (label, input, hint) => h('label', { className: 'field' }, label, input, hint && h('small', {}, hint));
+const number = (value, oninput, props = {}) => h('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: value ?? '', ...props, oninput: (e) => oninput(e.target.value === '' ? undefined : Number(e.target.value)) });
+const text = (value, oninput, props = {}) => h('input', { value: value ?? '', autocomplete: 'off', ...props, oninput: (e) => oninput(e.target.value) });
+const select = (value, options, onchange, props = {}) => h('select', { ...props, onchange: (e) => onchange(e.target.value) },
+  ...options.map(([v, label]) => h('option', { value: v, selected: v === (value ?? '') }, label)));
+const box = (...kids) => h('section', { className: 'box' }, ...kids);
+// Ao comprar, a pessoa pensa em kg ou em caixas. No estoque, o saldo continua na unidade de uso.
+const toBuy = (i) => (i.buy_unit ? `${num(Math.ceil(clean(i.qty / i.buy_factor)))} ${i.buy_unit.length > 3 ? '× ' : ''}${i.buy_unit}` : `${num(i.qty)} ${i.unit}`);
+
+/* ---------- Kanban ---------- */
+
+export function orderCard(o) {
+  const left = o.ship_by && daysTo(o.ship_by), sent = o.stage === 'enviado';
+  return [h('button', { onclick: () => go('order', o.id) }, `${o.customer} · nº ${o.number}`), h('p', {}, o.title ?? ''),
+    h('div', { className: 'row' },
+      h('span', { className: o.ship_by && !sent && left <= 3 ? 'warn' : 'mut' }, sent ? `Enviado em ${when(o.sent_at).slice(0, 5)}` : !o.ship_by ? 'Sem data de envio' : left < 0 ? `Atrasado desde ${day(o.ship_by)}` : `Enviar até ${day(o.ship_by)}`),
+      'total' in o && (o.total > o.paid ? h('span', { className: 'mut' }, `Falta ${brl(o.total - o.paid)}`) : h('span', { className: 'mut' }, 'Pago'))),
+    o.missing > 0 && h('span', { className: 'warn' }, o.missing === 1 ? 'Falta 1 item no estoque' : `Faltam ${o.missing} itens no estoque`)];
+}
+export const canMove = (from, to) => from !== to && me.moves.includes(from) && me.moves.includes(to);
+export async function moveOrder(id, stage) {
+  const { negative } = await api(`/pedidos/${id}/etapa`, { stage });
+  toast(negative?.length ? `Pedido atualizado. O saldo ficou negativo em ${negative.join(', ')}: lance a compra ou corrija a contagem.` : 'Pedido atualizado');
+}
+
+/* ---------- Pedido ---------- */
+
+const optionsText = (l) => l.options.map((o) => `${o.grp}: ${o.name}${o.custom ? ' (só neste pedido)' : ''}`).join(' · ');
+const DID = {
+  criou: () => 'criou o pedido', alterou: (d) => `alterou o pedido${d.para !== undefined && can('valores') ? `, de ${brl(d.de)} para ${brl(d.para)}` : ''}`,
+  moveu: (d, names) => `passou de ${names[d.de]} para ${names[d.para]}`, cancelou: () => 'cancelou o pedido',
+  recebeu: (d) => (can('valores') ? `registrou ${brl(d.valor)}` : 'registrou um pagamento'), estornou: (d) => (can('valores') ? `estornou ${brl(d.valor)}` : 'estornou um pagamento'),
+};
+export async function orderView() {
+  const id = current;
+  const [r, { stages }] = await Promise.all([api(`/pedidos/${id}`), api('/pedidos')]);
+  if (view !== 'order' || current !== id) return;
+  const { order: o, lines, needs, events, missing, payments, photos } = r;
+  const names = { produzir: 'Em produção', ...Object.fromEntries(stages.map((s) => [s.id, s.name])) };
+  const reload = () => view === 'order' && current === id && orderView();
+  const act = (fn) => attempt(async (e) => { try { await fn(e); } finally { await reload(); } });
+  const canceled = o.stage === 'cancelado', edit = can('pedidos-editar') && !canceled;
+  const stage = select(o.stage, [[o.stage, names[o.stage]], ...stages.filter((s) => canMove(o.stage, s.id)).map((s) => [s.id, s.name])], act((v) => moveOrder(id, v)), { 'aria-label': 'Etapa do pedido' });
+  const amount = number(o.total > o.paid ? clean(o.total - o.paid) : undefined, () => {}, { min: 0.01, step: 0.01, required: true, 'aria-label': 'Valor recebido' });
+  const giveBack = h('input', { type: 'checkbox', checked: true });
+  frame(`Pedido nº ${o.number}`, h('main', { className: 'page' },
+    box(h('div', { className: 'row' }, h('strong', { className: 'big' }, o.customer), canceled ? h('span', { className: 'warn' }, 'Cancelado') : stage),
+      !canceled && missing.length > 0 && h('p', { className: 'warn' }, `Falta no estoque: ${missing.join(', ')}`),
+      h('p', {}, [o.ship_by ? `Enviar até ${day(o.ship_by)}` : 'Sem data de envio', o.event_on && `festa ou uso em ${day(o.event_on)}`].filter(Boolean).join(', ')),
+      o.address && h('p', { className: 'pre' }, o.address),
+      h('div', { className: 'actions' },
+        r.conversation && h('button', { onclick: () => go('open', r.conversation) }, 'Abrir conversa'),
+        edit && ['sinal', 'comprar'].includes(o.stage) && h('button', { onclick: () => go('editorder', id) }, 'Alterar pedido'))),
+    box(h('h2', {}, 'Itens'), ...lines.map((l) => h('div', { className: 'line' }, h('div', {}, h('strong', {}, `${num(l.qty)} × ${l.description}`), l.options.length > 0 && h('div', { className: 'mut' }, optionsText(l))), 'price' in l && h('span', {}, brl(l.qty * l.price)))),
+      o.notes && h('p', { className: 'pre note' }, o.notes),
+      o.image_id && h('a', { href: `/api/pedidos/${id}/imagem`, target: '_blank', rel: 'noopener' }, h('img', { className: 'art', src: `/api/pedidos/${id}/imagem?${o.image_id}`, alt: 'Imagem de referência do pedido' })),
+      edit && photos?.length > 0 && h('details', {}, h('summary', {}, o.image_id ? 'Trocar a imagem de referência' : 'Escolher uma imagem da conversa para a produção seguir'),
+        h('div', { className: 'thumbs' }, ...photos.map((m) => h('button', { 'aria-pressed': String(m === o.image_id), 'aria-label': m === o.image_id ? 'Tirar esta imagem' : 'Usar esta imagem', onclick: act(() => api(`/pedidos/${id}/imagem`, { message: m === o.image_id ? null : m })) }, h('img', { src: mediaUrl(m), alt: '', loading: 'lazy' })))))),
+    payments && box(h('h2', {}, 'Pagamento'),
+      o.freight > 0 && h('div', { className: 'line' }, 'Frete', h('span', {}, brl(o.freight))), o.discount > 0 && h('div', { className: 'line' }, 'Desconto', h('span', {}, `- ${brl(o.discount)}`)),
+      h('div', { className: 'line' }, h('strong', {}, 'Total'), h('strong', {}, brl(o.total))),
+      ...payments.map((p) => h('div', { className: 'line' }, h('span', {}, `Recebido em ${when(p.created_at)} `, h('span', { className: 'mut' }, p.user)), h('span', {}, brl(p.amount), ' ',
+        edit && h('button', { className: 'link', onclick: act(async () => { if (confirm(`Estornar ${brl(p.amount)}? O registro continua no histórico.`)) await api(`/pedidos/${id}/estornar`, { payment: p.id }); }) }, 'Estornar')))),
+      o.total > o.paid ? h('div', { className: 'line' }, h('strong', {}, 'Falta receber'), h('strong', { className: 'warn' }, brl(o.total - o.paid))) : h('p', { className: 'mut' }, 'Tudo recebido.'),
+      r.cost > 0 && h('p', { className: 'mut' }, `Custo dos insumos: ${brl(r.cost)}${o.total ? `, ${num(Math.round((r.cost / o.total) * 100))}% do total` : ''}.`),
+      edit && o.total > o.paid && h('form', { className: 'inline', onsubmit: act(async () => { await api(`/pedidos/${id}/pagamentos`, { amount: Number(amount.value) }); toast('Pagamento registrado'); }) }, amount, h('button', { className: 'pri' }, 'Registrar pagamento'))),
+    needs.length > 0 && box(h('h2', {}, 'O que este pedido usa'), ...needs.map((n) => h('div', { className: 'line' }, h('span', {}, n.name, n.extra && h('span', { className: 'mut' }, ' (acrescentado)')),
+      h('span', {}, `${num(n.qty)} ${n.unit} `, !o.consumed_at && h('span', { className: 'mut' }, `de ${num(n.on_hand)} em estoque`)))), o.consumed_at && h('p', { className: 'mut' }, 'Já saiu do estoque.')),
+    h('details', {}, h('summary', {}, 'Histórico'), ...events.map((e) => h('p', { className: 'mut' }, `${e.user} ${DID[e.detail.acao]?.(e.detail, names) ?? ''}, ${when(e.created_at)}`))),
+    edit && h('details', {}, h('summary', {}, 'Cancelar pedido'), o.paid > 0 && h('p', { className: 'warn' }, `Há ${brl(o.paid)} recebidos. Se devolver o dinheiro, estorne o pagamento antes.`),
+      o.consumed_at && h('label', { className: 'check' }, giveBack, 'Devolver os itens ao estoque'),
+      h('button', { onclick: act(async () => { if (confirm(`Cancelar o pedido nº ${o.number}?`)) { await api(`/pedidos/${id}/cancelar`, { giveBack: giveBack.checked }); toast('Pedido cancelado'); } }) }, 'Cancelar pedido'))), { back: 'kanban' });
+}
+
+// Lista de insumos com quantidade: serve à composição, às opções e ao que se acrescenta em um pedido.
+function partsEditor(list, items, label) {
+  const el = h('div', { className: 'parts' });
+  const choices = items.filter(stocked);
+  const draw = () => el.replaceChildren(...list.map((p, i) => h('div', { className: 'part' },
+    select(p.item, [['', 'Escolha'], ...choices.map((c) => [c.id, c.name])], (v) => { p.item = v; draw(); }, { required: true, 'aria-label': 'Insumo' }),
+    number(p.qty, (v) => { p.qty = v; }, { min: 0.001, required: true, 'aria-label': 'Quantidade' }), h('span', { className: 'mut' }, choices.find((c) => c.id === p.item)?.unit ?? ''),
+    h('button', { type: 'button', 'aria-label': 'Tirar insumo', onclick: () => { list.splice(i, 1); draw(); } }, '×'))),
+    choices.length ? h('button', { type: 'button', onclick: () => { list.push({ item: '' }); draw(); } }, label) : h('p', { className: 'mut' }, 'Cadastre antes os insumos em Estoque.'));
+  draw();
+  return el;
+}
+
+const groupsOf = (item) => [...new Set(item.options.map((o) => o.grp))];
+export async function orderForm() {
+  const from = current, screen = view, editing = screen === 'editorder';
+  const [items, old, conv] = await Promise.all([api('/itens'), editing ? api(`/pedidos/${from}`) : null, !editing && from ? api(`/conversas/${from}`) : null]);
+  if (view !== screen || current !== from) return;
+  const byId = new Map(items.map((i) => [i.id, i])), sells = items.filter((i) => i.sells);
+  // pick: opção escolhida em cada grupo. custom: a que vale só para este pedido.
+  const lineFor = (item) => ({ item: item?.id ?? '', description: '', qty: 1, pick: Object.fromEntries((item ? groupsOf(item) : []).map((g) => [g, item.options.find((o) => o.grp === g && o.standard)?.id ?? ''])), custom: {}, price: item?.price ?? undefined });
+  const d = { customer: '', eventOn: '', shipBy: '', address: '', notes: '', freight: undefined, discount: undefined, lines: [lineFor(null)], extras: [] };
+  if (old) {
+    const o = old.order;
+    Object.assign(d, { customer: o.customer, eventOn: o.event_on ?? '', shipBy: o.ship_by ?? '', address: o.address, notes: o.notes, freight: o.freight || undefined, discount: o.discount || undefined,
+      extras: old.needs.filter((n) => n.extra).map((n) => ({ item: n.item, qty: n.qty })),
+      lines: old.lines.map((l) => {
+        const item = byId.get(l.item), line = { ...lineFor(item), description: l.description === item?.name ? '' : l.description, qty: l.qty, price: l.price };
+        for (const o2 of l.options) {
+          if (o2.custom) { line.pick[o2.grp] = 'custom'; line.custom[o2.grp] = { name: o2.name, parts: o2.parts.map((p) => ({ ...p })) }; }
+          else line.pick[o2.grp] = item?.options.find((x) => x.grp === o2.grp && x.name === o2.name)?.id ?? '';
+        }
+        return line;
+      }) });
+  } else if (conv) d.customer = conv.conversation.name;
+  const addOf = (item, pick) => item.options.filter((o) => pick[o.grp] === o.id).reduce((n, o) => n + (o.priceAdd ?? 0), 0);
+  const total = h('strong', {}), sum = () => { total.textContent = brl(d.lines.reduce((n, l) => n + (l.qty || 0) * (l.price || 0), 0) + (d.freight || 0) - (d.discount || 0)); };
+  const linesEl = h('div', {});
+  const drawLines = () => {
+    linesEl.replaceChildren(...d.lines.map((l, i) => {
+      const item = byId.get(l.item);
+      const price = number(l.price, (v) => { l.price = v; sum(); }, { step: 0.01, required: true });
+      return box(
+        h('div', { className: 'row' }, field('Produto', select(l.item, [['', 'Outro (descrever)'], ...sells.map((s) => [s.id, s.name])], (v) => {
+          const next = byId.get(v);
+          Object.assign(l, lineFor(next), { qty: l.qty, description: l.description });
+          if (next) l.price = clean((next.price ?? 0) + addOf(next, l.pick));
+          drawLines();
+        })), d.lines.length > 1 && h('button', { type: 'button', 'aria-label': 'Tirar item', onclick: () => { d.lines.splice(i, 1); drawLines(); } }, '×')),
+        ...(item ? groupsOf(item) : []).map((g) => h('div', {},
+          field(g, select(l.pick[g], [...(l.pick[g] ? [] : [['', 'Escolha']]), ...item.options.filter((o) => o.grp === g).map((o) => [o.id, `${o.name}${o.standard ? ' (padrão)' : ''}${o.priceAdd ? `, + ${brl(o.priceAdd)}` : ''}`]), ['custom', 'Outra, só neste pedido…']], (v) => {
+            const before = addOf(item, l.pick);
+            l.pick[g] = v;
+            if (l.price !== undefined) l.price = clean(l.price - before + addOf(item, l.pick));
+            if (v === 'custom') l.custom[g] ??= { name: '', parts: [] };
+            drawLines();
+          }, { required: true })),
+          l.pick[g] === 'custom' && h('div', { className: 'draft' }, field('Como vai ser', text(l.custom[g].name, (v) => { l.custom[g].name = v; }, { required: true, maxLength: 80, placeholder: 'Exemplo: caixa azul com fita' })),
+            h('small', { className: 'mut' }, 'O que usa em cada unidade. Não muda o padrão do produto.'), partsEditor(l.custom[g].parts, items, 'Acrescentar insumo')))),
+        field(item ? 'Descrição (opcional)' : 'Descrição', text(l.description, (v) => { l.description = v; }, { required: !item, maxLength: 300, placeholder: item?.name ?? 'O que o cliente pediu' })),
+        h('div', { className: 'pair' }, field('Quantidade', number(l.qty, (v) => { l.qty = v; sum(); }, { min: 0.001, required: true })), field('Preço de cada', price)));
+    }), h('button', { type: 'button', onclick: () => { d.lines.push(lineFor(null)); drawLines(); } }, 'Acrescentar item'));
+    sum();
+  };
+  drawLines();
+  const date = (key) => h('input', { type: 'date', value: d[key], onchange: (e) => { d[key] = e.target.value; } });
+  const area = (key, props) => h('textarea', { rows: 3, value: d[key], ...props, oninput: (e) => { d[key] = e.target.value; } });
+  const save = attempt(async () => {
+    const body = { ...d, extras: d.extras, lines: d.lines.map((l) => ({ ...(l.item && { item: l.item }), description: l.description, qty: l.qty, price: l.price ?? 0,
+      options: Object.values(l.pick).filter((v) => v && v !== 'custom'), custom: Object.entries(l.pick).filter(([, v]) => v === 'custom').map(([grp]) => ({ grp, ...l.custom[grp] })) })) };
+    if (editing) await api(`/pedidos/${from}`, body);
+    const id = editing ? from : (await api('/pedidos', { ...body, ...(conv && { lead: conv.conversation.lead_id }) })).id;
+    toast(editing ? 'Pedido alterado' : 'Pedido criado');
+    location.replace(`#order/${id}`);
+  });
+  frame(editing ? `Alterar pedido nº ${old.order.number}` : 'Novo pedido', h('main', { className: 'page' }, h('form', { onsubmit: save },
+    box(field('Cliente', text(d.customer, (v) => { d.customer = v; }, { required: true, maxLength: 120 })),
+      h('div', { className: 'pair' }, field('Enviar até', date('shipBy')), field('Data da festa ou de uso', date('eventOn')))),
+    linesEl,
+    box(field('Personalização e observações', area('notes', { maxLength: 2000, placeholder: 'Nome, tema, cores, aroma' })), field('Endereço de entrega', area('address', { maxLength: 500, rows: 2 })),
+      h('details', { open: d.extras.length > 0 }, h('summary', {}, 'Usar mais algum insumo neste pedido'), partsEditor(d.extras, items, 'Acrescentar insumo'))),
+    box(h('div', { className: 'pair' }, field('Frete', number(d.freight, (v) => { d.freight = v; sum(); }, { step: 0.01 })), field('Desconto', number(d.discount, (v) => { d.discount = v; sum(); }, { step: 0.01 }))),
+      h('div', { className: 'line' }, 'Total', total)),
+    h('button', { className: 'pri' }, editing ? 'Salvar alterações' : 'Criar pedido'))), { back: editing ? `order/${from}` : from ? `open/${from}` : 'kanban' });
+}
+
+/* ---------- Estoque ---------- */
+
+let shown = 'all';
+export async function stockView() {
+  const items = await api('/itens');
+  if (view !== 'stock') return;
+  const rows = items.filter((i) => (shown === 'all' ? true : shown === 'sells' ? i.sells : !i.sells));
+  const pick = (v, label) => h('button', { 'aria-pressed': String(shown === v), onclick: () => { shown = v; stockView().catch((e) => toast(e.message)); } }, label);
+  const cells = (tag, ...v) => v.map((x, i) => h(tag, { className: i > 1 ? 'wide' : '', ...(tag === 'th' && { scope: 'col' }) }, x));
+  const low = (i) => stocked(i) && (i.on_hand < 0 || i.on_hand - i.reserved < i.min_stock);
+  frame('Estoque', h('main', {}, h('div', { className: 'filters' }, pick('all', 'Tudo'), pick('sells', 'À venda'), pick('parts', 'Insumos'), h('button', { className: 'pri', onclick: () => go('item', 'novo') }, 'Cadastrar item')),
+    rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ...cells('th', 'Item', 'Em estoque', 'Reservado', 'A caminho', 'Mínimo', 'Custo médio', ...(can('valores') ? ['Preço'] : [])))),
+      h('tbody', {}, ...rows.map((i) => h('tr', {}, ...cells('td', h('button', { className: 'link', onclick: () => go('item', i.id) }, i.name),
+        stocked(i) ? h('span', { className: low(i) ? 'warn' : '' }, `${num(i.on_hand)} ${i.unit}`) : h('span', { className: 'mut' }, i.supply === 'encomenda' ? 'Por pedido' : 'Serviço'),
+        ...(stocked(i) ? [num(i.reserved), num(i.coming), num(i.min_stock), i.buy_unit ? `${brl(i.cost * i.buy_factor)} / ${i.buy_unit}` : `${brl(i.cost)} / ${i.unit}`] : ['', '', '', '']), ...(can('valores') ? [i.sells && i.price != null ? brl(i.price) : ''] : []))))))
+      : h('p', { className: 'mut' }, 'Nada cadastrado aqui. Comece pelos insumos ou pelas mercadorias que você compra e depois cadastre o que você produz.')));
+}
+
+const MOVED = { compra: 'Compra', producao: 'Produção', consumo: 'Usado na produção', pedido: 'Pedido', devolucao: 'Voltou do pedido', contagem: 'Contagem' };
+let copy = null;
+export async function itemView() {
+  const id = current, isNew = id === 'novo';
+  const [items, history] = await Promise.all([api('/itens'), isNew ? [] : api(`/itens/${id}/historico`)]);
+  if (view !== 'item' || current !== id) return;
+  const old = isNew ? copy : items.find((i) => i.id === id);
+  if (!isNew && !old) { toast('Item não encontrado'); return go('stock'); }
+  copy = null;
+  const plain = (list) => (list ?? []).map((p) => ({ item: p.item, qty: p.qty }));
+  const d = { name: old?.name ?? '', supply: old?.supply ?? 'compra', unit: old?.unit ?? 'un', buyUnit: old?.buy_unit ?? '', buyFactor: old?.buy_factor ?? 1, sells: old?.sells ?? false, price: old?.price ?? undefined, minStock: old?.min_stock || undefined,
+    parts: plain(old?.parts), options: (old?.options ?? []).map((o) => ({ grp: o.grp, name: o.name, standard: o.standard, priceAdd: o.priceAdd, parts: plain(o.parts) })) };
+  const others = items.filter((i) => i.id !== id), body = h('div', {});
+  const draw = () => {
+    const makes = ['encomenda', 'estoque'].includes(d.supply), sells = d.supply === 'compra' ? d.sells : true;
+    const price = can('valores');
+    const hint = h('small', {}), note = () => { hint.textContent = d.buyUnit ? `Cada ${d.buyUnit} tem ${num(d.buyFactor || 0)} ${d.unit}` : ''; };
+    note();
+    body.replaceChildren(
+      box(field('Nome', text(d.name, (v) => { d.name = v; }, { required: true, maxLength: 120 })),
+        field('De onde vem', select(d.supply, Object.entries(SUPPLY).map(([k, [label]]) => [k, label]), (v) => { d.supply = v; draw(); }), SUPPLY[d.supply][1]),
+        d.supply === 'compra' && h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: d.sells, onchange: (e) => { d.sells = e.target.checked; draw(); } }), 'Também é vendido ao cliente'),
+        h('div', { className: 'pair' }, field('Unidade de uso', text(d.unit, (v) => { d.unit = v; note(); }, { required: true, maxLength: 10 }), 'un, g, ml, m'),
+          (d.supply === 'compra' || d.supply === 'estoque') && field('Estoque mínimo', number(d.minStock, (v) => { d.minStock = v; }), 'Abaixo disso, entra na lista de compras ou de produção')),
+        d.supply === 'compra' && h('div', { className: 'pair' }, field('Compro em (opcional)', text(d.buyUnit, (v) => { d.buyUnit = v; note(); }, { maxLength: 20, placeholder: 'kg, litro, pacote' }), hint),
+          field('Quanto tem em cada', number(d.buyFactor, (v) => { d.buyFactor = v; note(); }, { min: 0.001 }), 'Exemplo: 1000 g em 1 kg')),
+        sells && price && field('Preço de venda', number(d.price, (v) => { d.price = v; }, { step: 0.01 }))),
+      makes && box(h('h2', {}, 'Composição'), h('p', { className: 'mut' }, 'O que entra em cada unidade. O mesmo insumo pode servir a vários produtos.'), partsEditor(d.parts, others, 'Acrescentar insumo')),
+      sells && box(h('h2', {}, 'Opções do cliente'), h('p', { className: 'mut' }, 'Use quando o cliente escolhe, como recipiente ou embalagem. O padrão já vem marcado no pedido, e sempre dá para fazer diferente em um só pedido.'),
+        ...d.options.map((o, i) => h('div', { className: 'draft' },
+          h('div', { className: 'pair' }, field('Grupo', text(o.grp, (v) => { o.grp = v; }, { required: true, maxLength: 40, placeholder: 'Embalagem' })), field('Opção', text(o.name, (v) => { o.name = v; }, { required: true, maxLength: 80, placeholder: 'Caixa kraft' }))),
+          h('div', { className: 'pair' }, h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!o.standard, onchange: (e) => { if (e.target.checked) for (const x of d.options) if (x.grp.trim() === o.grp.trim()) x.standard = false; o.standard = e.target.checked; draw(); } }), 'É o padrão'),
+            price && field('Acréscimo no preço', number(o.priceAdd, (v) => { o.priceAdd = v; }, { step: 0.01 }))),
+          partsEditor(o.parts, others, 'Acrescentar insumo'), h('button', { type: 'button', onclick: () => { d.options.splice(i, 1); draw(); } }, 'Tirar opção'))),
+        h('button', { type: 'button', onclick: () => { d.options.push({ grp: d.options.at(-1)?.grp ?? '', name: '', parts: [], standard: !d.options.length }); draw(); } }, 'Acrescentar opção')));
+  };
+  draw();
+  const reload = () => view === 'item' && current === id && itemView();
+  const quick = (label, button, value, send) => { const n = number(value, () => {}, { required: true, 'aria-label': label }); return h('form', { className: 'inline', onsubmit: attempt(async () => { await send(Number(n.value)); await reload(); }) }, field(label, n), h('button', {}, button)); };
+  frame(isNew ? 'Cadastrar item' : old.name, h('main', { className: 'page' },
+    !isNew && stocked(old) && box(h('div', { className: 'line' }, h('strong', { className: 'big' }, `${num(old.on_hand)} ${old.unit}`), h('span', { className: 'mut' }, `${num(old.reserved)} reservado, ${num(old.coming)} a caminho`)),
+      old.supply === 'estoque' && quick(`Quanto foi produzido (${old.unit})`, 'Registrar produção', undefined, async (qty) => { await api(`/itens/${id}/produzir`, { qty }); toast('Produção registrada. Os insumos saíram do estoque.'); }),
+      quick(`Contei no estoque (${old.unit})`, 'Corrigir saldo', undefined, async (qty) => { await api(`/itens/${id}/contagem`, { qty }); toast('Saldo corrigido'); }),
+      history.length > 0 && h('details', {}, h('summary', {}, 'Entradas e saídas'), ...history.map((m) => h('div', { className: 'line' }, h('span', {}, `${MOVED[m.kind]}${m.order ? ` nº ${m.order}` : ''}${m.supplier ? `, ${m.supplier}` : ''} `, h('span', { className: 'mut' }, `${m.user}, ${when(m.created_at)}`)), h('span', {}, `${m.qty > 0 ? '+' : ''}${num(m.qty)}`))))),
+    h('form', { onsubmit: attempt(async () => {
+      const r = await api(isNew ? '/itens' : `/itens/${id}`, { ...d, sells: d.supply === 'compra' ? d.sells : true });
+      toast('Item salvo');
+      if (isNew) location.replace(`#item/${r.id}`); else await reload();
+    }) }, body, h('button', { className: 'pri' }, isNew ? 'Cadastrar' : 'Salvar')),
+    !isNew && h('div', { className: 'actions' }, h('button', { onclick: () => { copy = { ...old, name: `${old.name} (cópia)` }; go('item', 'novo'); } }, 'Duplicar'),
+      h('button', { onclick: attempt(async () => { if (!confirm(`Tirar ${old.name} do cadastro?`)) return; await api(`/itens/${id}/arquivar`, {}); go('stock'); }) }, 'Tirar do cadastro'))), { back: 'stock' });
+}
+
+/* ---------- Compras ---------- */
+
+let wanted = [];
+export async function shoppingView() {
+  const { buy, make, purchases } = await api('/compras');
+  if (view !== 'shopping') return;
+  const why = (i) => [i.orders.length > 0 && i.orders.slice(0, 3).map((o) => `${o.customer}${o.ship_by ? `, ${day(o.ship_by)}` : ''}`).join('; ') + (i.orders.length > 3 ? ` e mais ${i.orders.length - 3}` : ''), i.making?.length > 0 && `para produzir ${[...new Set(i.making)].join(', ')}`, !i.orders.length && !i.making?.length && `mínimo de ${num(i.min_stock)} ${i.unit}`].filter(Boolean).join(' · ');
+  const marked = new Set(buy.map((i) => i.id));
+  const open = purchases.filter((p) => p.status === 'pedida'), done = purchases.filter((p) => p.status === 'recebida');
+  const card = (p) => box(h('div', { className: 'line' }, h('strong', {}, p.supplier || 'Sem fornecedor'), h('strong', {}, brl(p.total))),
+    h('p', { className: 'mut' }, p.lines.map((l) => `${num(l.qty)} ${l.unit} de ${l.name}`).join(', ')),
+    h('p', { className: p.status === 'pedida' && p.expected_on && daysTo(p.expected_on) < 0 ? 'warn' : 'mut' }, p.status === 'recebida' ? `Recebida em ${when(p.received_at)}` : p.expected_on ? `Chega em ${day(p.expected_on)}` : 'Sem previsão de chegada'),
+    p.status === 'pedida' && h('div', { className: 'actions' }, h('button', { className: 'pri', onclick: attempt(async () => { try { await api(`/compras/${p.id}/receber`, {}); toast('Entrou no estoque'); } finally { await shoppingView(); } }) }, 'Chegou'),
+      h('button', { onclick: attempt(async () => { if (!confirm('Cancelar esta compra?')) return; try { await api(`/compras/${p.id}/cancelar`, {}); } finally { await shoppingView(); } }) }, 'Cancelar')));
+  frame('Compras', h('main', { className: 'page' },
+    box(h('h2', {}, 'Precisa comprar'), ...buy.map((i) => h('label', { className: 'line' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => (e.target.checked ? marked.add(i.id) : marked.delete(i.id)) }),
+      h('span', { className: 'grow' }, h('strong', {}, i.name), h('div', { className: 'mut' }, why(i))), h('strong', {}, toBuy(i)))),
+      !buy.length && h('p', { className: 'mut' }, 'O estoque cobre os pedidos confirmados e os mínimos.'),
+      h('div', { className: 'actions' }, buy.length > 0 && h('button', { className: 'pri', onclick: () => { wanted = buy.filter((i) => marked.has(i.id)); go('buying'); } }, 'Registrar compra dos marcados'), h('button', { onclick: () => { wanted = []; go('buying'); } }, 'Registrar outra compra'))),
+    make.length > 0 && box(h('h2', {}, 'Precisa produzir para o estoque'), ...make.map((i) => h('div', { className: 'line' }, h('span', { className: 'grow' }, h('button', { className: 'link', onclick: () => go('item', i.id) }, i.name), h('div', { className: 'mut' }, why(i))), h('strong', {}, `${num(i.qty)} ${i.unit}`)))),
+    open.length > 0 && h('h2', {}, 'A caminho'), ...open.map(card),
+    done.length > 0 && h('details', {}, h('summary', {}, 'Compras recebidas'), ...done.map(card))));
+}
+export async function buyingForm() {
+  const items = (await api('/itens')).filter((i) => i.supply === 'compra');
+  if (view !== 'buying') return;
+  const d = { supplier: '', expectedOn: '', freight: undefined, received: false,
+    lines: wanted.length ? wanted.map((i) => ({ item: i.id, qty: i.buy_unit ? Math.ceil(clean(i.qty / i.buy_factor)) : i.qty })) : [{ item: '' }] };
+  wanted = [];
+  const total = h('strong', {}), sum = () => { total.textContent = brl(d.lines.reduce((n, l) => n + (l.amount || 0), 0) + (d.freight || 0)); };
+  const lines = h('div', {});
+  const draw = () => {
+    lines.replaceChildren(...d.lines.map((l, i) => {
+      const item = items.find((x) => x.id === l.item);
+      return box(h('div', { className: 'row' }, field('Item', select(l.item, [['', 'Escolha'], ...items.map((x) => [x.id, x.name])], (v) => { l.item = v; draw(); }, { required: true })),
+        d.lines.length > 1 && h('button', { type: 'button', 'aria-label': 'Tirar item', onclick: () => { d.lines.splice(i, 1); draw(); } }, '×')),
+        h('div', { className: 'pair' }, field(`Quantidade${item ? ` (${item.buy_unit ?? item.unit})` : ''}`, number(l.qty, (v) => { l.qty = v; }, { min: 0.001, required: true })),
+          field('Valor total do item', number(l.amount, (v) => { l.amount = v; sum(); }, { step: 0.01, required: true }))));
+    }), h('button', { type: 'button', onclick: () => { d.lines.push({ item: '' }); draw(); } }, 'Acrescentar item'));
+    sum();
+  };
+  draw();
+  frame('Registrar compra', h('main', { className: 'page' }, items.length ? h('form', { onsubmit: attempt(async () => {
+    await api('/compras', { ...d, lines: d.lines.map((l) => ({ item: l.item, amount: l.amount, qty: clean(l.qty * (items.find((x) => x.id === l.item).buy_factor)) })) });
+    toast(d.received ? 'Compra registrada e no estoque' : 'Compra registrada. Quando chegar, toque em Chegou.');
+    location.replace('#shopping');
+  }) }, box(field('Fornecedor', text('', (v) => { d.supplier = v; }, { maxLength: 120 })),
+    h('div', { className: 'pair' }, field('Previsão de chegada', h('input', { type: 'date', onchange: (e) => { d.expectedOn = e.target.value; } })), field('Frete', number(undefined, (v) => { d.freight = v; sum(); }, { step: 0.01 }), 'Entra no custo dos itens')),
+    h('label', { className: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { d.received = e.target.checked; } }), 'Já está comigo')), lines,
+    box(h('div', { className: 'line' }, 'Total', total)), h('button', { className: 'pri' }, 'Registrar compra'))
+    : h('p', { className: 'mut' }, 'Cadastre antes o que você compra, em Estoque.')), { back: 'shopping' });
+}
+
+/* ---------- Empresa ---------- */
+
+export function companyBox() {
+  const el = h('div', {});
+  api('/empresa').then((s) => {
+    const save = attempt(async () => { await api('/empresa', { mode: s.mode, deposit: s.deposit }); toast('Configuração salva'); });
+    el.replaceChildren(box(h('h2', {}, 'Como a empresa trabalha'),
+      field('Tipo', select(s.mode, [['producao', 'Produz, e pode revender também'], ['revenda', 'Só revende']], (v) => { s.mode = v; save(); }), 'Muda as etapas do pedido no Kanban.'),
+      h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: s.deposit, onchange: (e) => { s.deposit = e.target.checked; save(); } }), 'O pedido só anda depois do primeiro pagamento')));
+  }).catch((e) => toast(e.message));
+  return el;
+}

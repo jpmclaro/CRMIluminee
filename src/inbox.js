@@ -98,7 +98,8 @@ export function createInbox(db, adapters) {
       const { rows: events } = await c.query(
         `select e.kind, e.detail, e.created_at, u.name as user from events e join users u on u.tenant_id = e.tenant_id and u.id = e.user_id
          where e.lead_id = $1 order by e.id desc limit 20`, [conversation.lead_id]);
-      return { conversation, messages: rows, events };
+      const { rows: orders } = await c.query("select id, number from orders where lead_id = $1 and stage <> 'cancelado' order by number desc limit 5", [conversation.lead_id]);
+      return { conversation, messages: rows, events, orders };
     }),
 
     setMedia: (tenantId, messageId, media) => db.tenant(tenantId, (c) =>

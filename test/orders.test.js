@@ -1,0 +1,207 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { migrate } from '../src/migrate.js';
+import { createDb } from '../src/db.js';
+import { createTenant } from '../src/auth.js';
+import { createInbox } from '../src/inbox.js';
+import { createAgent } from '../src/agent.js';
+import { createServer } from '../src/server.js';
+
+const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
+const name = `crm_pedidos_${process.pid}`;
+const url = (app) => { const u = new URL(base); u.pathname = name; if (app) { u.username = 'crm_app'; u.password = 'teste'; } return u.href; };
+let root, db, app, a, conv, lead;
+const cookie = {}, it = {};
+
+const call = (who, method, path, payload) => app.inject({ method, url: `/api${path}`, payload, cookies: { sessao: cookie[who] } });
+const ok = async (...args) => { const r = await call(...args); assert.equal(r.statusCode, 200, r.body); return r.json(); };
+const refused = async (match, ...args) => { const r = await call(...args); assert.equal(r.statusCode, 409, r.body); assert.match(r.json().error, match); };
+const enter = async (who, password) => { cookie[who] = (await app.inject({ method: 'POST', url: '/api/entrar', payload: { email: `${who}@exemplo.test`, password } })).cookies[0].value; };
+const stock = async (key) => (await ok('dona', 'GET', '/itens')).find((i) => i.id === it[key]);
+const add = async (key, d) => { it[key] = (await ok('dona', 'POST', '/itens', { unit: 'un', supply: 'compra', sells: false, ...d })).id; };
+const order = async (lines, d = {}) => (await ok('dona', 'POST', '/pedidos', { customer: 'Bia', lines, extras: [], ...d })).id;
+const stage = (id, s, who = 'dona') => ok(who, 'POST', `/pedidos/${id}/etapa`, { stage: s });
+const open = (id, who = 'dona') => ok(who, 'GET', `/pedidos/${id}`);
+const optionsOf = async (key, ...names) => (await stock(key)).options.filter((o) => names.includes(o.name)).map((o) => o.id);
+const needs = (o) => Object.fromEntries(o.needs.map((n) => [n.name, n.qty]));
+
+before(async () => {
+  root = new pg.Client({ connectionString: base });
+  await root.connect();
+  await root.query(`create database ${name}`);
+  await migrate(url(), 'teste');
+  db = createDb(url(true));
+  const c = new pg.Client({ connectionString: url() });
+  await c.connect();
+  a = await createTenant(c, { tenant: 'A', name: 'Dona', email: 'dona@exemplo.test', password: 'senha-de-teste' });
+  await createTenant(c, { tenant: 'B', name: 'Outra', email: 'outra@exemplo.test', password: 'senha-de-teste' });
+  await c.end();
+  const inbox = createInbox(db, {});
+  const { rows: [ch] } = await db.tenant(a.tenantId, (q) => q.query("insert into channels (tenant_id, kind, name) values ($1, 'demo', 'x') returning id", [a.tenantId]));
+  conv = (await inbox.receive(a.tenantId, ch.id, { id: 'm1', conversationId: 'Ana', name: 'Ana', kind: 'whatsapp', text: 'oi' })).conversationId;
+  app = await createServer({ db, inbox, agent: createAgent(db, inbox), whatsapp: { status: () => ({}) } });
+  await enter('dona', 'senha-de-teste'); await enter('outra', 'senha-de-teste');
+  lead = (await ok('dona', 'GET', `/conversas/${conv}`)).conversation.lead_id;
+  for (const [who, role] of [['julia', 'atendimento'], ['rafa', 'producao']])
+    await enter(who, (await ok('dona', 'POST', '/equipe', { name: who, email: `${who}@exemplo.test`, role })).password);
+
+  await add('cera', { name: 'Cera', unit: 'g', buyUnit: 'kg', buyFactor: 1000 });
+  await add('essencia', { name: 'Essência lavanda', unit: 'ml', minStock: 50 });
+  await add('base', { name: 'Base líquida', unit: 'ml' });
+  await add('pote', { name: 'Pote de vidro' });
+  await add('lata', { name: 'Lata' });
+  await add('caixa', { name: 'Caixa kraft' });
+  await add('fita', { name: 'Fita azul', unit: 'm' });
+  await add('frasco', { name: 'Frasco spray' });
+  await add('caneca', { name: 'Caneca', sells: true, price: 30 });
+  await add('vela', { name: 'Vela aromática', supply: 'encomenda', sells: true, price: 40,
+    parts: [{ item: it.cera, qty: 150 }, { item: it.essencia, qty: 12 }],
+    options: [{ grp: 'Recipiente', name: 'Vidro', standard: true, parts: [{ item: it.pote, qty: 1 }] }, { grp: 'Recipiente', name: 'Lata', priceAdd: 5, parts: [{ item: it.lata, qty: 1 }] },
+      { grp: 'Embalagem', name: 'Caixa kraft', standard: true, parts: [{ item: it.caixa, qty: 1 }] }, { grp: 'Embalagem', name: 'Sem embalagem', parts: [] }] });
+  await add('spray', { name: 'Home spray', supply: 'estoque', sells: true, price: 50,
+    parts: [{ item: it.base, qty: 190 }, { item: it.essencia, qty: 10 }, { item: it.frasco, qty: 1 }] });
+});
+after(async () => { await app?.close(); await db?.close(); await root.query(`drop database ${name}`); await root.end(); });
+
+test('compra em kg entra em gramas, com frete no custo, e só é recebida uma vez', async () => {
+  const d = { supplier: 'Loja', freight: 20, lines: [{ item: it.cera, qty: 5000, amount: 100 }, { item: it.essencia, qty: 500, amount: 100 }] };
+  const { id } = await ok('rafa', 'POST', '/compras', d);
+  assert.equal((await stock('cera')).on_hand, 0);
+  assert.equal((await stock('cera')).coming, 5000);
+  const r = await Promise.all([call('rafa', 'POST', `/compras/${id}/receber`), call('dona', 'POST', `/compras/${id}/receber`)]);
+  assert.deepEqual(r.map((x) => x.statusCode).sort(), [200, 409]);
+  const cera = await stock('cera');
+  assert.equal(cera.on_hand, 5000);
+  assert.equal(cera.cost, 0.022);
+  await refused(/já foi recebida/, 'dona', 'POST', `/compras/${id}/cancelar`);
+  await ok('dona', 'POST', '/compras', { received: true, lines: [{ item: it.cera, qty: 5000, amount: 210 }] });
+  assert.equal((await stock('cera')).cost, 0.032);
+});
+
+test('vela por encomenda: padrão já usado, troca só neste pedido, e o cadastro fica igual', async () => {
+  await ok('dona', 'POST', '/compras', { received: true, lines: ['pote', 'lata', 'caixa', 'fita'].map((k) => ({ item: it[k], qty: 20, amount: 20 })) });
+  const standard = await order([{ item: it.vela, options: await optionsOf('vela', 'Vidro', 'Caixa kraft'), qty: 10, price: 40 }]);
+  const own = await order([{ item: it.vela, options: await optionsOf('vela', 'Vidro'), qty: 2, price: 48,
+    custom: [{ grp: 'Embalagem', name: 'Caixa com fita azul', parts: [{ item: it.caixa, qty: 1 }, { item: it.fita, qty: 1.5 }] }] }]);
+  assert.deepEqual(needs(await open(standard)), { Cera: 1500, 'Essência lavanda': 120, 'Pote de vidro': 10, 'Caixa kraft': 10 });
+  const o = await open(own);
+  assert.deepEqual(needs(o), { Cera: 300, 'Essência lavanda': 24, 'Pote de vidro': 2, 'Caixa kraft': 2, 'Fita azul': 3 });
+  // 300 g a 0,032 + 24 ml a 0,22 + 2 potes + 2 caixas + 3 m de fita a 1,00
+  assert.equal(o.cost, 21.88);
+  assert.deepEqual((await stock('vela')).options.map((x) => x.name).sort(), ['Caixa kraft', 'Lata', 'Sem embalagem', 'Vidro']);
+  await refused(/Escolha uma opção/, 'dona', 'POST', '/pedidos', { customer: 'X', extras: [], lines: [{ item: it.vela, options: [], qty: 1, price: 40 }] });
+  await refused(/Escolha uma opção/, 'dona', 'POST', '/pedidos', { customer: 'X', extras: [], lines: [{ item: it.vela, qty: 1, price: 40,
+    options: await optionsOf('vela', 'Vidro', 'Lata', 'Caixa kraft') }] });
+  await ok('dona', 'POST', `/pedidos/${standard}/cancelar`, { giveBack: true });
+  await ok('dona', 'POST', `/pedidos/${own}/cancelar`, { giveBack: true });
+});
+
+test('sem sinal o pedido não anda; ao produzir, os insumos saem; ao voltar, retornam', async () => {
+  const id = await order([{ item: it.vela, options: await optionsOf('vela', 'Lata', 'Sem embalagem'), qty: 2, price: 45 }], { extras: [{ item: it.fita, qty: 2 }], freight: 10 });
+  await refused(/sinal/, 'dona', 'POST', `/pedidos/${id}/etapa`, { stage: 'comprar' });
+  await refused(/maior/, 'dona', 'POST', `/pedidos/${id}/pagamentos`, { amount: 100.01 });
+  await ok('julia', 'POST', `/pedidos/${id}/pagamentos`, { amount: 50 });
+  await stage(id, 'comprar', 'julia');
+  assert.equal((await stock('lata')).reserved, 2);
+  const before = (await stock('cera')).on_hand;
+  await stage(id, 'produzir', 'rafa');
+  assert.equal((await stock('cera')).on_hand, before - 300);
+  assert.equal((await stock('fita')).on_hand, 18);
+  assert.equal((await stock('lata')).reserved, 0);
+  await refused(/volte o pedido/, 'dona', 'POST', `/pedidos/${id}`, { lines: [{ description: 'x', qty: 1, price: 1 }], extras: [] });
+  await stage(id, 'pronto'); await stage(id, 'produzir');
+  assert.equal((await stock('cera')).on_hand, before - 300);
+  await stage(id, 'comprar');
+  assert.equal((await stock('cera')).on_hand, before);
+  const { payments } = await open(id);
+  await ok('dona', 'POST', `/pedidos/${id}/estornar`, { payment: payments[0].id });
+  await refused(/não encontrado/, 'dona', 'POST', `/pedidos/${id}/estornar`, { payment: payments[0].id });
+  assert.equal((await open(id)).order.paid, 0);
+  await ok('dona', 'POST', `/pedidos/${id}/cancelar`, { giveBack: true });
+});
+
+test('a mesma essência serve à vela e ao home spray, e falta para quem envia depois', async () => {
+  await ok('dona', 'POST', `/itens/${it.essencia}/contagem`, { qty: 130 });
+  const pay = async (id, amount) => { await ok('dona', 'POST', `/pedidos/${id}/pagamentos`, { amount }); await stage(id, 'comprar'); };
+  const late = await order([{ item: it.vela, options: await optionsOf('vela', 'Lata', 'Sem embalagem'), qty: 5, price: 45 }], { shipBy: '2027-03-20' });
+  const soon = await order([{ item: it.vela, options: await optionsOf('vela', 'Lata', 'Sem embalagem'), qty: 10, price: 45 }], { shipBy: '2027-02-10' });
+  await pay(late, 1); await pay(soon, 1);
+  assert.deepEqual((await open(soon)).missing, []);
+  assert.deepEqual((await open(late)).missing, ['Essência lavanda']);
+  const spray = await order([{ item: it.spray, qty: 3, price: 50 }], { shipBy: '2027-04-01' });
+  await pay(spray, 1);
+  const { buy, make } = await ok('rafa', 'GET', '/compras');
+  assert.deepEqual(make.map((i) => [i.name, i.qty]), [['Home spray', 3]]);
+  const need = Object.fromEntries(buy.map((i) => [i.name, i.qty]));
+  // velas 180 + spray 30 + mínimo 50 - saldo 130
+  assert.equal(need['Essência lavanda'], 130);
+  assert.equal(need['Base líquida'], 570);
+  assert.equal(need['Frasco spray'], 3);
+  await ok('rafa', 'POST', '/compras', { received: true, lines: [{ item: it.base, qty: 1000, amount: 20 }, { item: it.frasco, qty: 5, amount: 10 }] });
+  await ok('rafa', 'POST', `/itens/${it.spray}/produzir`, { qty: 3 });
+  const s = await stock('spray');
+  assert.equal(s.on_hand, 3);
+  assert.equal(s.cost, 8); // 190 x 0,02 + 10 x 0,22 + 2
+  assert.equal((await stock('essencia')).on_hand, 100);
+  await stage(spray, 'pronto');
+  assert.equal((await stock('spray')).on_hand, 0);
+  assert.equal((await open(spray)).cost, 24);
+  for (const id of [late, soon]) await ok('dona', 'POST', `/pedidos/${id}/cancelar`, { giveBack: true });
+});
+
+test('revenda: sem etapa de produção, avisa saldo negativo e devolve ao cancelar', async () => {
+  await ok('dona', 'POST', '/empresa', { mode: 'revenda', deposit: false });
+  assert.deepEqual((await ok('dona', 'GET', '/pedidos')).stages.map((s) => s.name), ['Aguardando pagamento', 'Separar', 'Pronto para enviar', 'Enviado']);
+  await ok('dona', 'POST', '/compras', { received: true, lines: [{ item: it.caneca, qty: 2, amount: 24 }] });
+  const id = await order([{ item: it.caneca, qty: 3, price: 30 }, { description: 'Cartão escrito à mão', qty: 1, price: 0 }]);
+  await refused(/Etapa/, 'dona', 'POST', `/pedidos/${id}/etapa`, { stage: 'produzir' });
+  assert.deepEqual((await stage(id, 'pronto')).negative, ['Caneca']);
+  await stage(id, 'enviado');
+  assert.equal((await stock('caneca')).on_hand, -1);
+  await ok('dona', 'POST', `/pedidos/${id}/cancelar`, { giveBack: true });
+  assert.equal((await stock('caneca')).on_hand, 2);
+  await ok('dona', 'POST', '/empresa', { mode: 'producao', deposit: true });
+});
+
+test('produção não vê valores de venda nem mexe no que é do atendimento', async () => {
+  const id = await order([{ item: it.caneca, qty: 1, price: 30 }], { lead, notes: 'Nome: Theo' });
+  assert.equal((await ok('dona', 'GET', `/conversas/${conv}`)).conversation.status, 'fechado');
+  for (const body of [await open(id, 'rafa'), await ok('rafa', 'GET', '/pedidos'), await ok('rafa', 'GET', '/itens')])
+    assert.doesNotMatch(JSON.stringify(body), /"(price|priceAdd|total|paid|payments|discount|freight|conversation)"/);
+  assert.equal((await call('rafa', 'POST', `/pedidos/${id}/pagamentos`, { amount: 1 })).statusCode, 403);
+  await refused(/perfil/, 'rafa', 'POST', `/pedidos/${id}/etapa`, { stage: 'comprar' });
+  await ok('dona', 'POST', `/pedidos/${id}/pagamentos`, { amount: 30 });
+  await refused(/perfil/, 'julia', 'POST', `/pedidos/${id}/etapa`, { stage: 'enviado' });
+  // Quem não vê o preço edita a ficha sem apagá-lo.
+  const { parts, options, supply, unit, sells } = await stock('vela');
+  await ok('rafa', 'POST', `/itens/${it.vela}`, { name: 'Vela aromática 150 g', supply, unit, sells, parts, options: options.map(({ grp, name: n, standard, parts: p }) => ({ grp, name: n, standard, parts: p })) });
+  const v = await stock('vela');
+  assert.equal(v.price, 40);
+  assert.equal(v.options.find((o) => o.name === 'Lata').priceAdd, 5);
+  await refused(/menor que o valor já recebido/, 'dona', 'POST', `/pedidos/${id}`, { lines: [{ item: it.caneca, qty: 1, price: 20 }], extras: [] });
+});
+
+test('cadastro: item em uso não some nem muda de unidade', async () => {
+  await refused(/saldo/, 'dona', 'POST', `/itens/${it.cera}/arquivar`);
+  await add('selo', { name: 'Selo' });
+  await add('kit', { name: 'Kit', supply: 'encomenda', sells: true, parts: [{ item: it.selo, qty: 1 }] });
+  await refused(/faz parte de Kit/, 'dona', 'POST', `/itens/${it.selo}/arquivar`);
+  await ok('dona', 'POST', `/itens/${it.kit}/arquivar`);
+  await ok('dona', 'POST', `/itens/${it.selo}/arquivar`);
+  await refused(/unidade/, 'dona', 'POST', `/itens/${it.cera}`, { name: 'Cera', unit: 'kg', supply: 'compra', sells: false });
+  await refused(/Já existe/, 'dona', 'POST', '/itens', { name: 'cera', unit: 'g', supply: 'compra', sells: false });
+  await refused(/só padrão/, 'dona', 'POST', '/itens', { name: 'Outro', unit: 'un', supply: 'encomenda', sells: true, options: [{ grp: 'Cor', name: 'A', standard: true, parts: [] }, { grp: 'Cor', name: 'B', standard: true, parts: [] }] });
+});
+
+test('uma empresa não vê nem usa nada da outra', async () => {
+  const id = await order([{ item: it.caneca, qty: 1, price: 30 }]);
+  assert.deepEqual(await ok('outra', 'GET', '/itens'), []);
+  assert.deepEqual((await ok('outra', 'GET', '/pedidos')).orders, []);
+  await refused(/não encontrado/, 'outra', 'GET', `/pedidos/${id}`);
+  await refused(/não encontrado/, 'outra', 'POST', '/pedidos', { customer: 'X', extras: [], lines: [{ item: it.caneca, qty: 1, price: 1 }] });
+  await refused(/Escolha/, 'outra', 'POST', '/compras', { lines: [{ item: it.cera, qty: 1, amount: 1 }] });
+  await refused(/não encontrad/, 'outra', 'POST', '/pedidos', { lead, extras: [], lines: [{ description: 'x', qty: 1, price: 1 }] });
+  await assert.rejects(db.tenant(a.tenantId, (c) => c.query('delete from stock_moves')), /permission denied/);
+  await assert.rejects(db.tenant(a.tenantId, (c) => c.query('update payments set amount = 1')), /permission denied/);
+});

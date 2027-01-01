@@ -1,3 +1,5 @@
+import { buyingForm, canMove, companyBox, itemView, moveOrder, orderCard, orderForm, orderView, shoppingView, stockView } from './negocio.js';
+
 const root = document.getElementById('app');
 const STATUS = { novo: 'Novo', em_conversa: 'Em conversa', orcamento: 'Orçamento', fechado: 'Fechado', perdido: 'Perdido' };
 const KIND = { whatsapp: 'WhatsApp', direct: 'Direct', comentario: 'Comentário' };
@@ -35,6 +37,7 @@ const attempt = (fn) => async (e) => {
   if (b) b.disabled = true;
   try { await fn(e); } catch (err) { toast(err.message); } finally { if (b) b.disabled = false; }
 };
+const mediaUrl = (id) => `/api/midias/${id}`;
 const when = (d) => new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 function loginView() {
@@ -52,20 +55,23 @@ function loginView() {
 }
 const can = (p) => !!me?.permissions.includes(p);
 // Cada tela e a permissão que ela pede. Quem manda é o servidor: aqui só se esconde o que não abre.
-const VIEWS = { inbox: ['Conversas', 'conversas'], kanban: ['Kanban', 'conversas'], clients: ['Clientes', 'conversas'], agent: ['Assistente', 'assistente'], channels: ['Canais', 'canais'], team: ['Equipe', 'equipe'] };
-const ON_PHONE = ['inbox', 'kanban', 'agent'];
-const allowed = (v) => (v === 'open' ? can('conversas') : VIEWS[v] ? can(VIEWS[v][1]) : ['account', 'more'].includes(v));
+const VIEWS = { inbox: ['Conversas', 'conversas'], kanban: ['Kanban', 'pedidos'], shopping: ['Compras', 'estoque'], stock: ['Estoque', 'estoque'], clients: ['Clientes', 'conversas'], agent: ['Assistente', 'assistente'], channels: ['Canais', 'canais'], team: ['Equipe', 'equipe'] };
+// Telas abertas a partir de outra: [de onde, permissão, desenho].
+const INNER = { open: ['inbox', 'conversas'], order: ['kanban', 'pedidos', orderView], neworder: ['kanban', 'pedidos-editar', orderForm], editorder: ['kanban', 'pedidos-editar', orderForm], item: ['stock', 'estoque', itemView], buying: ['shopping', 'estoque', buyingForm] };
+// No celular cabem três na barra; o resto fica em Mais.
+const onPhone = () => ['inbox', 'kanban', 'agent', 'shopping', 'stock'].filter(allowed).slice(0, 3);
+const allowed = (v) => (INNER[v] ? can(INNER[v][1]) : VIEWS[v] ? can(VIEWS[v][1]) : ['account', 'more'].includes(v));
 const home = () => Object.keys(VIEWS).find(allowed) ?? 'account';
 function frame(title, main, { foot, back, side } = {}) {
-  const on = view === 'open' ? 'inbox' : view;
-  const tab = (id, label, className = '') => h('button', { className, 'aria-current': on === id || (id === 'more' && !ON_PHONE.includes(on)) ? 'page' : 'false', onclick: () => go(id) }, label);
+  const on = INNER[view]?.[0] ?? view, phone = onPhone();
+  const tab = (id, label, className = '') => h('button', { className, 'aria-current': on === id || (id === 'more' && !phone.includes(on)) ? 'page' : 'false', onclick: () => go(id) }, label);
   root.className = side ? 'shell with-side' : 'shell';
   root.replaceChildren(
-    h('header', {}, back && h('button', { className: side ? 'narrow' : '', 'aria-label': 'Voltar', onclick: () => go(home()) }, '←'), h('h1', {}, title),
+    h('header', {}, back && h('button', { className: side ? 'narrow' : '', 'aria-label': 'Voltar', onclick: () => (back === true ? go(home()) : go(...back.split('/'))) }, '←'), h('h1', {}, title),
       !back && h('button', { className: 'narrow', onclick: () => go('account') }, 'Conta')),
     ...(side ? [side] : []), main, ...(foot ? [foot] : []),
     h('nav', { 'aria-label': 'Telas' }, h('strong', { className: 'wide brand' }, me.tenant),
-      ...Object.keys(VIEWS).filter(allowed).map((v) => tab(v, VIEWS[v][0], ON_PHONE.includes(v) ? '' : 'wide')),
+      ...Object.keys(VIEWS).filter(allowed).map((v) => tab(v, VIEWS[v][0], phone.includes(v) ? '' : 'wide')),
       tab('more', 'Mais', 'narrow'), tab('account', `Conta de ${me.name}`, 'wide last')));
 }
 // Cada tela tem um endereço, para o botão voltar do celular voltar à tela anterior.
@@ -204,7 +210,7 @@ function composer(c) {
 const NAMES = { imagem: 'Foto', video: 'Vídeo', audio: 'Áudio', documento: 'Documento', figurinha: 'Figurinha' };
 function mediaNode(m) {
   const { kind, state, name } = m.media;
-  const src = `/api/midias/${m.id}`;
+  const src = mediaUrl(m.id);
   const lost = state === 'falhou' || (state === 'baixando' && Date.now() - new Date(m.created_at) > 15 * 60e3);
   if (state !== 'pronta') return h('em', {}, lost ? `${NAMES[kind]}: veja no celular` : `${NAMES[kind]}: carregando…`);
   if (kind === 'imagem' || kind === 'figurinha') return h('a', { href: src, target: '_blank', rel: 'noopener' }, h('img', { src, alt: NAMES[kind], loading: 'lazy' }));
@@ -229,7 +235,7 @@ const HISTORY = {
   lead: (d) => (d.para ? 'marcou como lead' : 'tirou dos leads'),
   responsavel: (d) => (d.para ? `passou o atendimento para ${d.para}` : 'deixou sem responsável'),
 };
-function thread(c, events) {
+function thread(c, events, orders) {
   const owner = h('select', { id: 'responsavel', onchange: attempt(async () => {
     try { await api(`/conversas/${c.id}/responsavel`, { user: owner.value || null }); toast('Responsável atualizado'); } finally { drawn = ''; listKey = ''; await draw(); }
   }) }, h('option', { value: '' }, 'Ninguém'),
@@ -245,6 +251,8 @@ function thread(c, events) {
     }) }), 'É lead (pode virar cliente)'),
     c.is_lead && attendants.length > 1 && h('label', { className: 'check' }, 'Quem atende', owner),
     until && h('p', { className: 'warn' }, `Responder até ${when(until)}`),
+    c.is_lead && h('div', { className: 'actions' }, ...(can('pedidos') ? orders : []).map((o) => h('button', { onclick: () => go('order', o.id) }, `Pedido nº ${o.number}`)),
+      can('pedidos-editar') && h('button', { onclick: () => go('neworder', c.id) }, 'Criar pedido')),
     events.length > 0 && h('details', {}, h('summary', {}, 'Histórico'), ...events.map((e) => h('p', { className: 'mut' }, `${e.user} ${HISTORY[e.kind]?.(e.detail) ?? e.kind}, ${when(e.created_at)}`))));
 }
 
@@ -259,16 +267,16 @@ async function draw() {
   } else if (view === 'open') {
     const id = current;
     if (!attendants.length) attendants = await api('/atendentes');
-    const { conversation: c, messages, events } = await api(`/conversas/${id}`);
-    const key = JSON.stringify([c, messages, events]);
+    const { conversation: c, messages, events, orders } = await api(`/conversas/${id}`);
+    const key = JSON.stringify([c, messages, events, orders]);
     if (wide.matches && drawn) drawList().catch(() => {});
     if (view !== 'open' || current !== id || key === drawn) return;
     // O campo de resposta só é refeito quando muda o que ela pode fazer: assim o teclado não fecha.
     const mode = `${id}|${c.is_lead}|${c.window.open}`;
     let main = drawn && mode === drawnMode && document.querySelector('main');
-    if (main) document.getElementById('topo').replaceWith(thread(c, events));
+    if (main) document.getElementById('topo').replaceWith(thread(c, events, orders));
     else {
-      main = h('main', {}, thread(c, events), h('div', { id: 'mensagens' }));
+      main = h('main', {}, thread(c, events, orders), h('div', { id: 'mensagens' }));
       frame(c.name, main, { foot: composer(c), back: true, side: wide.matches && sidePane() });
       if (wide.matches) { if (list.length) fillList(document.getElementById('lista')); listKey = ''; drawList().catch((e) => toast(e.message)); }
       // Fica no fim da conversa, mesmo quando uma foto carrega depois, a menos que ela tenha rolado para cima.
@@ -301,9 +309,12 @@ async function draw() {
       h('h2', {}, 'Instagram'), h('p', {}, ig ? `Conectado: @${ig.name}` : 'Ainda não conectado. A primeira conexão é feita na instalação.')));
   } else if (view === 'agent') agentView();
   else if (view === 'kanban') await kanbanView();
+  else if (view === 'shopping') await shoppingView();
+  else if (view === 'stock') await stockView();
+  else if (INNER[view]) await INNER[view][2]();
   else if (view === 'clients') await clientsView();
   else if (view === 'team') await teamView();
-  else if (view === 'more') frame('Mais', h('main', {}, ...Object.keys(VIEWS).filter((v) => allowed(v) && !ON_PHONE.includes(v)).map((v) => h('button', { className: 'item', onclick: () => go(v) }, VIEWS[v][0])),
+  else if (view === 'more') frame('Mais', h('main', {}, ...Object.keys(VIEWS).filter((v) => allowed(v) && !onPhone().includes(v)).map((v) => h('button', { className: 'item', onclick: () => go(v) }, VIEWS[v][0])),
     h('button', { className: 'item', onclick: () => go('account') }, 'Conta')));
   else if (view === 'account') accountView();
 }
@@ -314,48 +325,77 @@ const latest = (c) => (c.last_message_at ? when(c.last_message_at) : '');
 
 const BOARD = ['novo', 'em_conversa', 'orcamento', 'fechado'];
 async function kanbanView() {
-  const rows = people(await api('/conversas'));
-  const key = JSON.stringify(rows);
+  const [found, { stages, orders, leads }] = await Promise.all([can('conversas') ? api('/conversas') : [], api('/pedidos')]);
+  const rows = people(found), key = JSON.stringify([rows, orders, stages]);
   if (view !== 'kanban' || dragging || key === drawn) return;
   const old = document.getElementById('quadro'), left = old?.scrollLeft ?? 0;
-  const card = (c) => h('div', { className: 'card', onpointerdown: (e) => grab(e, c) },
-    h('button', { onclick: () => go('open', c.id) }, c.name), h('p', {}, c.preview ?? ''),
-    h('div', { className: 'row' }, h('span', { className: 'mut' }, [KIND[c.kind], c.owner].filter(Boolean).join(' · ')), h('span', { className: 'warn' }, alertOf(c))));
-  const board = h('div', { id: 'quadro' }, ...BOARD.map((s) => {
-    const cards = rows.filter((c) => c.status === s);
-    const col = h('section', { 'aria-label': STATUS[s] }, h('h2', {}, STATUS[s], h('span', {}, String(cards.length))), ...cards.map(card));
-    col.dataset.status = s;
+  const column = (name, kind, id, cards) => {
+    const col = h('section', { 'aria-label': name }, h('h3', {}, name, h('span', {}, String(cards.length))), ...cards);
+    col.dataset[kind] = id;
     return col;
-  }));
-  frame('Kanban', h('main', {}, h('p', { className: 'mut' }, wide.matches ? 'Arraste o cartão para mudar a situação.' : 'Abra o cartão para mudar a situação.'), board));
+  };
+  const refresh = async () => { drawn = ''; if (view === 'kanban') await kanbanView().catch((err) => toast(err.message)); };
+  const leadCard = (c) => h('div', { className: 'card', onpointerdown: (e) => grab(e, {
+    // Passar para a primeira etapa do pedido abre o pedido novo desse cliente.
+    accept: (to) => (to.status ? to.status !== c.status : to.stage === 'sinal' && can('pedidos-editar')),
+    drop: async (to) => {
+      if (to.stage) return go('neworder', c.id);
+      try { await api(`/conversas/${c.id}/situacao`, { status: to.status }); } catch (err) { toast(err.message); }
+      await refresh();
+    } }) },
+    h('button', { onclick: () => go('open', c.id) }, c.name), h('p', {}, c.preview ?? ''),
+    h('div', { className: 'row' }, h('span', { className: 'mut' }, [KIND[c.kind], c.owner].filter(Boolean).join(' · ')), h('span', { className: 'warn' }, alertOf(c))),
+    c.status === 'fechado' && can('pedidos-editar') && h('button', { className: 'more', onclick: () => go('neworder', c.id) }, 'Criar pedido'));
+  const order = (o) => h('div', { className: 'card', onpointerdown: (e) => grab(e, {
+    accept: (to) => !!to.stage && canMove(o.stage, to.stage),
+    drop: async (to) => { try { await moveOrder(o.id, to.stage); } catch (err) { toast(err.message); } await refresh(); } }) }, ...orderCard(o).filter(Boolean));
+  // Fechado só aparece com quem ainda não tem pedido: depois disso, quem anda é o pedido.
+  const lead = (s) => rows.filter((c) => c.status === s && (s !== 'fechado' || !leads.includes(c.lead_id)));
+  const lane = (name, cols) => { const el = h('div', { className: 'lane' }, h('h2', {}, name), h('div', {}, ...cols)); el.style.flex = `${cols.length} 0 ${cols.length * 222}px`; return el; };
+  const board = h('div', { id: 'quadro' },
+    can('conversas') && lane('Negociação', BOARD.filter((s) => s !== 'fechado' || lead(s).length).map((s) => column(s === 'fechado' ? 'Fechado, sem pedido' : STATUS[s], 'status', s, lead(s).map(leadCard)))),
+    lane('Pedidos', stages.map((s) => column(s.name, 'stage', s.id, orders.filter((o) => o.column === s.id).map(order)))));
+  frame('Kanban', h('main', {}, h('div', { className: 'row bar' }, h('p', { className: 'mut' }, wide.matches ? 'Arraste o cartão para mudar de etapa.' : 'Abra o cartão para mudar de etapa.'),
+    can('pedidos-editar') && h('button', { onclick: () => go('neworder') }, 'Novo pedido')), board));
   board.scrollLeft = left;
   drawn = key;
 }
 // Arrasta só com o mouse: no celular, o mesmo gesto rola a tela.
-function grab(e, c) {
+function grab(e, { accept, drop }) {
   if (e.pointerType !== 'mouse' || e.button !== 0) return;
-  const el = e.currentTarget, x = e.clientX, y = e.clientY;
-  const under = (m) => document.elementFromPoint(m.clientX, m.clientY)?.closest('[data-status]');
-  const mark = (col) => document.querySelectorAll('[data-status]').forEach((s) => s.classList.toggle('target', s === col));
+  const el = e.currentTarget, board = document.getElementById('quadro'), x = e.clientX, y = e.clientY, from = board.scrollLeft;
+  let over = null, timer = null, last = e;
+  const place = () => {
+    el.style.transform = `translate(${last.clientX - x + board.scrollLeft - from}px, ${last.clientY - y}px)`;
+    const col = document.elementFromPoint(last.clientX, last.clientY)?.closest('#quadro section');
+    over = col && accept(col.dataset) ? col : null;
+    board.querySelectorAll('section').forEach((s) => s.classList.toggle('target', s === over));
+  };
   const move = (m) => {
+    last = m;
     if (!dragging && Math.hypot(m.clientX - x, m.clientY - y) < 6) return;
-    dragging = true;
-    el.classList.add('moving');
-    el.style.transform = `translate(${m.clientX - x}px, ${m.clientY - y}px)`;
-    mark(under(m));
+    if (!dragging) {
+      dragging = true;
+      el.classList.add('moving');
+      // Perto da borda, o quadro rola para mostrar as outras etapas.
+      timer = setInterval(() => {
+        const r = board.getBoundingClientRect(), by = last.clientX > r.right - 50 ? 14 : last.clientX < r.left + 50 ? -14 : 0;
+        if (by) { board.scrollLeft += by; place(); }
+      }, 16);
+    }
+    place();
   };
   const end = async (m) => {
     removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
-    const col = m.type === 'pointerup' && dragging ? under(m) : null;
+    clearInterval(timer);
+    const col = m.type === 'pointerup' && dragging ? over : null;
     dragging = false;
-    mark(null);
+    board.querySelectorAll('section').forEach((s) => s.classList.remove('target'));
     el.classList.remove('moving');
     el.style.transform = '';
-    if (!col || col.dataset.status === c.status) return;
-    col.append(el);
-    try { await api(`/conversas/${c.id}/situacao`, { status: col.dataset.status }); } catch (err) { toast(err.message); }
-    drawn = '';
-    if (view === 'kanban') await kanbanView().catch((err) => toast(err.message));
+    if (!col) return;
+    if (col.dataset.status) col.append(el);
+    await drop(col.dataset);
   };
   addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
 }
@@ -399,11 +439,11 @@ async function teamView() {
       }) }, 'Nova senha'));
   };
   const name = h('input', { id: 'nome', required: true, maxLength: 100, autocomplete: 'off' }), email = h('input', { id: 'email', type: 'email', required: true, autocomplete: 'off' }), role = pick(null, { id: 'perfil' });
-  role.value = roles.at(-1);
+  role.value = 'atendimento';
   frame('Equipe', h('main', {},
     password && h('div', { className: 'draft' }, h('strong', {}, `Senha de ${password.name}: `, h('code', {}, password.value)),
       h('p', {}, 'Anote ou envie agora, porque ela não aparece de novo. A pessoa pode trocar em Conta.'), h('button', { onclick: () => { password = null; teamView().catch((e) => toast(e.message)); } }, 'Já anotei')),
-    h('p', { className: 'mut' }, 'Dona vê e muda tudo. Atendimento usa Conversas, Kanban, Clientes e Assistente, sem Canais nem Equipe.'),
+    h('p', { className: 'mut' }, 'Dona vê e muda tudo. Atendimento conversa com clientes, cria pedidos e registra pagamentos. Produção vê os pedidos sem os valores de venda, move as etapas de produção e cuida de compras e estoque.'),
     ...team.map(person),
     h('form', { className: 'stack', onsubmit: attempt(async () => {
       password = { name: name.value, value: (await api('/equipe', { name: name.value, email: email.value, role: role.value })).password };
@@ -415,7 +455,7 @@ async function teamView() {
 function accountView() {
   const field = (id, autocomplete) => h('input', { id, type: 'password', autocomplete, required: true, minLength: id === 'atual' ? 1 : 10 });
   const current = field('atual', 'current-password'), next = field('nova', 'new-password'), again = field('repetir', 'new-password');
-  frame('Conta', h('main', {}, h('p', {}, `${me.name} · ${ROLE[me.role]} · ${me.tenant}`),
+  frame('Conta', h('main', {}, h('p', {}, `${me.name} · ${ROLE[me.role]} · ${me.tenant}`), can('empresa') && companyBox(),
     h('form', { className: 'stack', onsubmit: attempt(async () => {
       if (next.value !== again.value) throw new Error('As duas senhas novas estão diferentes');
       await api('/senha', { current: current.value, next: next.value });
@@ -466,6 +506,8 @@ function agentView() {
     h('button', { className: 'pri', disabled: busy }, 'Pedir')) });
   main.scrollTop = main.scrollHeight;
 }
+
+export { api, attempt, can, current, frame, go, h, me, mediaUrl, toast, view, when };
 
 async function start() { me = await api('/eu'); }
 wide.addEventListener('change', () => { if (me && view !== 'login') show(); });

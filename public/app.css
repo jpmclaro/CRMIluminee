@@ -38,10 +38,13 @@ nav button[aria-current=page] { color:var(--pri); font-weight:700; box-shadow:in
 #toast { position:fixed; left:16px; right:16px; top:76px; z-index:1; pointer-events:none; margin:auto; max-width:480px; background:var(--toast); color:var(--on-pri); padding:12px 16px; border-radius:12px; }
 details { margin:8px 0; } summary { cursor:pointer; min-height:32px; color:var(--mut); font-size:15px; } details p { margin:4px 0; }
 #topo select { max-width:60vw; }
-#quadro { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(230px,1fr); gap:12px; overflow-x:auto; align-items:start; padding-bottom:12px; }
-#quadro section { background:var(--col); border-radius:14px; padding:10px; min-height:60vh; display:grid; gap:8px; align-content:start; border:2px solid transparent; }
+#quadro { display:flex; gap:20px; overflow-x:auto; align-items:stretch; padding-bottom:12px; }
+.lane { min-width:0; } .lane > div { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:10px; height:calc(100% - 34px); }
+#quadro h2 { font-size:15px; margin:0 4px 8px; color:var(--mut); }
+#quadro section { background:var(--col); border-radius:14px; padding:10px; min-height:55vh; display:grid; gap:8px; align-content:start; border:2px solid transparent; min-width:0; }
 #quadro section.target { border-color:var(--pri); }
-#quadro h2 { font-size:16px; margin:2px 4px; display:flex; justify-content:space-between; }
+#quadro h3 { font-size:16px; margin:2px 4px; display:flex; justify-content:space-between; }
+.bar { align-items:center; margin-bottom:10px; } .bar p { margin:0; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:4px 12px 10px; user-select:none; min-width:0; }
 .card button,.link { border:0; background:none; padding:6px 0; font-weight:700; text-align:left; min-height:40px; overflow-wrap:anywhere; }
 .card button { width:100%; } .card button:hover,.link:hover { color:var(--pri); text-decoration:underline; }
@@ -52,6 +55,15 @@ th,td { text-align:left; padding:8px 12px; border-bottom:1px solid var(--line); 
 .person { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
 .person > div { flex:1 1 200px; min-width:0; overflow-wrap:anywhere; } code { font-size:20px; user-select:all; }
 main h2 { font-size:19px; }
+.page > *,.page form > * { max-width:720px; } .page form > button.pri { width:100%; margin-bottom:24px; } .box + button,.box ~ button { margin-bottom:12px; }
+.box { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; display:grid; gap:10px; min-width:0; } .box > *,.pair > *,.row > .field { min-width:0; } .box h2,.box p { margin:0; } .big { font-size:20px; overflow-wrap:anywhere; }
+.field { display:grid; gap:4px; font-size:15px; color:var(--mut); align-content:start; flex:1; } .field input,.field select,.field textarea { width:100%; color:var(--ink); font-size:17px; min-width:0; } small { font-size:14px; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:start; } .box .row { align-items:end; }
+.line { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:4px 0; overflow-wrap:anywhere; } .line > :last-child:not(:first-child) { text-align:right; flex:none; max-width:60%; } .grow { flex:1; min-width:0; } .line input { width:22px; min-height:22px; flex:none; }
+.part { display:grid; grid-template-columns:minmax(0,1fr) 92px 28px 46px; gap:8px; align-items:center; margin-bottom:8px; } .part button { padding:0; }
+.actions { display:flex; flex-wrap:wrap; gap:8px; } .inline { display:flex; gap:8px; align-items:end; flex-wrap:wrap; } .inline > :first-child { flex:1 1 160px; min-width:0; }
+.pre { white-space:pre-wrap; overflow-wrap:anywhere; } .note { background:var(--soft); border-radius:10px; padding:10px; }
+.art { max-width:100%; max-height:320px; border-radius:10px; display:block; } .thumbs { display:flex; flex-wrap:wrap; gap:8px; } .thumbs button { padding:4px; } .thumbs button[aria-pressed=true] { border-color:var(--pri); } .thumbs img { width:84px; height:84px; object-fit:cover; border-radius:8px; display:block; }
 @media (max-width:899.9px) { .wide { display:none !important; } }
 @media (min-width:900px) {
   .narrow { display:none; } #toast { top:auto; bottom:110px; }
