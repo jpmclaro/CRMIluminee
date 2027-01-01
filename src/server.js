@@ -7,7 +7,9 @@ import { changePassword, login, logout, userFor } from './auth.js';
 import { Refused } from './inbox.js';
 import { MAX } from './media.js';
 import { createTeam } from './team.js';
-import { ALL, AVAILABLE, can, permissions } from './roles.js';
+import { createStock } from './stock.js';
+import { createOrders } from './orders.js';
+import { ALL, AVAILABLE, can, moves, permissions } from './roles.js';
 import { validSignature } from './channels/instagram.js';
 
 const uuid = { type: 'string', format: 'uuid' };
@@ -15,6 +17,20 @@ const params = { type: 'object', properties: { id: uuid } };
 const body = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required });
 const str = (maxLength, minLength = 0) => ({ type: 'string', maxLength, minLength });
 const status = { type: 'string', enum: ['novo', 'em_conversa', 'orcamento', 'fechado', 'perdido'] };
+
+const number = (minimum, maximum) => ({ type: 'number', minimum, maximum });
+const money = number(0, 9_999_999), qty = number(0.001, 9_999_999), flag = { type: 'boolean' };
+const list = (items, maxItems = 100, minItems = 0) => ({ type: 'array', items, maxItems, minItems });
+const date = { anyOf: [{ type: 'string', format: 'date' }, { type: 'string', maxLength: 0 }] };
+const parts = list(body({ item: uuid, qty }), 50);
+const itemBody = body({
+  name: str(120, 1), unit: str(10, 1), buyUnit: str(20), buyFactor: qty, supply: { type: 'string', enum: ['compra', 'estoque', 'encomenda', 'servico'] }, sells: flag, price: money, minStock: money,
+  parts, options: list(body({ grp: str(40, 1), name: str(80, 1), standard: flag, priceAdd: money, parts }, ['grp', 'name', 'parts'])),
+}, ['name', 'unit', 'supply', 'sells']);
+const orderFields = {
+  customer: str(120), eventOn: date, shipBy: date, address: str(500), notes: str(2000), freight: money, discount: money, extras: parts,
+  lines: list(body({ item: uuid, description: str(300), options: list(uuid, 20), custom: list(body({ grp: str(40, 1), name: str(80, 1), parts }), 20), qty, price: money }, ['qty', 'price']), 50, 1),
+};
 
 export async function createServer({ db, inbox, agent, whatsapp, instagram, media, meta = {}, secureUrl, secure = false, logger = false }) {
   const app = Fastify({ logger, bodyLimit: 200_000 });
@@ -70,19 +86,28 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     return { ok: true };
   });
 
-  const team = createTeam(db);
-  const needs = (permission) => ({ config: { permission } });
+  const team = createTeam(db), stock = createStock(db), orders = createOrders(db);
+  // Foto e documento saem do mesmo jeito, venham da conversa ou do pedido.
+  const sendMedia = (req, reply, m) => {
+    const inline = !m.file.endsWith('.bin');
+    reply.header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(m.name || m.file)}`)
+      .header('cache-control', 'private, max-age=86400');
+    return reply.sendFile(m.file, path.dirname(media.path(req.user.tenantId, m.file)), { cacheControl: false });
+  };
+  // Com mais de uma permissão, basta ter uma delas.
+  const needs = (...permission) => ({ config: { permission } });
   const LOGGED = 'entrou';
   app.register(async (api) => {
     // Rota sem permissão declarada nem sobe: assim nenhuma tela nova nasce aberta a todos os perfis.
     api.addHook('onRoute', ({ url, config }) => {
-      if (config?.permission !== LOGGED && !ALL.includes(config?.permission)) throw new Error(`Falta a permissão da rota ${url}`);
+      const wanted = config?.permission ?? [];
+      if (!wanted.length || !wanted.every((p) => p === LOGGED || ALL.includes(p))) throw new Error(`Falta a permissão da rota ${url}`);
     });
     api.addHook('onRequest', async (req, reply) => {
       req.user = await userFor(db, req.cookies.sessao);
       if (!req.user) return reply.code(401).send({ error: 'Entre de novo' });
       const { permission } = req.routeOptions.config;
-      if (permission !== LOGGED && !can(req.user.role, permission)) return reply.code(403).send({ error: 'O seu perfil não tem acesso a isto' });
+      if (!permission.some((p) => p === LOGGED || can(req.user.role, p))) return reply.code(403).send({ error: 'O seu perfil não tem acesso a isto' });
     });
     api.post('/sair', needs(LOGGED), async (req, reply) => {
       await logout(db, req.cookies.sessao);
@@ -97,7 +122,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
       attempts.delete(key);
       return { ok: true };
     });
-    api.get('/eu', needs(LOGGED), async (req) => ({ id: req.user.id, name: req.user.name, role: req.user.role, permissions: permissions(req.user.role), tenant: req.user.tenant, secureUrl }));
+    api.get('/eu', needs(LOGGED), async (req) => ({ id: req.user.id, name: req.user.name, role: req.user.role, permissions: permissions(req.user.role), moves: moves(req.user.role), tenant: req.user.tenant, secureUrl }));
     api.get('/conversas', {
       ...needs('conversas'),
       schema: { querystring: { type: 'object', properties: { status, waiting: { type: 'boolean' }, lead: { type: 'boolean' }, search: str(100) } } },
@@ -120,13 +145,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
         return inbox.reply(t, req.params.id, file.kind === 'audio' ? '' : text('x-legenda').slice(0, 1000), 'usuaria', file, req.user.id);
       });
     });
-    api.get('/midias/:id', { ...needs('conversas'), schema: { params } }, async (req, reply) => {
-      const m = await inbox.media(req.user.tenantId, req.params.id);
-      const inline = !m.file.endsWith('.bin');
-      reply.header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(m.name || m.file)}`)
-        .header('cache-control', 'private, max-age=86400');
-      return reply.sendFile(m.file, path.dirname(media.path(req.user.tenantId, m.file)), { cacheControl: false });
-    });
+    api.get('/midias/:id', { ...needs('conversas'), schema: { params } }, async (req, reply) => sendMedia(req, reply, await inbox.media(req.user.tenantId, req.params.id)));
     api.post('/conversas/:id/situacao', { ...needs('conversas'), schema: { params, body: body({ status }) } },
       (req) => inbox.setStatus(req.user.tenantId, req.params.id, req.body.status, req.user.id));
     api.post('/conversas/:id/lead', { ...needs('conversas'), schema: { params, body: body({ lead: { type: 'boolean' } }) } },
@@ -159,6 +178,35 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
       await whatsapp.disconnect(req.params.id);
       return { ok: true };
     });
+    const post = (url, perm, schema, fn) => api.post(url, { ...needs(perm), schema: { ...(url.includes(':id') && { params }), ...(schema && { body: schema }) } }, fn);
+    const read = (url, perms, fn) => api.get(url, { ...needs(...perms), ...(url.includes(':id') && { schema: { params } }) }, fn);
+
+    read('/itens', ['estoque', 'pedidos'], (req) => stock.list(req.user));
+    read('/itens/:id/historico', ['estoque'], (req) => stock.history(req.user, req.params.id));
+    post('/itens', 'estoque', itemBody, (req) => stock.create(req.user, req.body));
+    post('/itens/:id', 'estoque', itemBody, (req) => stock.update(req.user, req.params.id, req.body));
+    post('/itens/:id/arquivar', 'estoque', null, (req) => stock.archive(req.user, req.params.id));
+    post('/itens/:id/contagem', 'estoque', body({ qty: money }), (req) => stock.count(req.user, req.params.id, req.body.qty));
+    post('/itens/:id/produzir', 'estoque', body({ qty }), (req) => stock.produce(req.user, req.params.id, req.body.qty));
+
+    read('/compras', ['estoque'], (req) => stock.shopping(req.user));
+    post('/compras', 'estoque', body({ supplier: str(120), expectedOn: date, freight: money, received: flag, lines: list(body({ item: uuid, qty, amount: money }), 100, 1) }, ['lines']), (req) => stock.buy(req.user, req.body));
+    post('/compras/:id/receber', 'estoque', null, (req) => stock.receive(req.user, req.params.id));
+    post('/compras/:id/cancelar', 'estoque', null, (req) => stock.cancel(req.user, req.params.id));
+
+    read('/pedidos', ['pedidos'], (req) => orders.board(req.user));
+    read('/pedidos/:id', ['pedidos'], (req) => orders.get(req.user, req.params.id));
+    read('/pedidos/:id/imagem', ['pedidos'], async (req, reply) => sendMedia(req, reply, await orders.image(req.user, req.params.id)));
+    post('/pedidos', 'pedidos-editar', body({ lead: uuid, ...orderFields }, ['lines', 'extras']), (req) => orders.create(req.user, req.body));
+    post('/pedidos/:id', 'pedidos-editar', body(orderFields, ['lines', 'extras']), (req) => orders.update(req.user, req.params.id, req.body));
+    post('/pedidos/:id/etapa', 'pedidos', body({ stage: { type: 'string', enum: ['sinal', 'comprar', 'produzir', 'pronto', 'enviado'] } }), (req) => orders.move(req.user, req.params.id, req.body.stage));
+    post('/pedidos/:id/cancelar', 'pedidos-editar', body({ giveBack: flag }), (req) => orders.cancel(req.user, req.params.id, req.body.giveBack));
+    post('/pedidos/:id/pagamentos', 'pedidos-editar', body({ amount: number(0.01, 9_999_999) }), (req) => orders.pay(req.user, req.params.id, req.body.amount));
+    post('/pedidos/:id/estornar', 'pedidos-editar', body({ payment: uuid }), (req) => orders.unpay(req.user, req.params.id, req.body.payment));
+    post('/pedidos/:id/imagem', 'pedidos-editar', body({ message: { anyOf: [{ type: 'null' }, uuid] } }), (req) => orders.setImage(req.user, req.params.id, req.body.message));
+
+    read('/empresa', ['empresa'], (req) => orders.settings(req.user));
+    post('/empresa', 'empresa', body({ mode: { type: 'string', enum: ['producao', 'revenda'] }, deposit: flag }), (req) => orders.setSettings(req.user, req.body));
     api.post('/agente', {
       ...needs('assistente'),
       schema: { body: body({
