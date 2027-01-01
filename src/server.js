@@ -200,8 +200,29 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     read('/pedidos', ['pedidos'], (req) => orders.board(req.user));
     read('/pedidos/:id', ['pedidos'], (req) => orders.get(req.user, req.params.id));
     read('/pedidos/:id/imagem', ['pedidos'], async (req, reply) => sendMedia(req, reply, await orders.image(req.user, req.params.id)));
-    post('/pedidos', 'pedidos-editar', body({ lead: uuid, ...orderFields }, ['lines', 'extras']), (req) => orders.create(req.user, req.body));
+    post('/pedidos', 'pedidos-editar', body({ lead: uuid, quote: flag, ...orderFields }, ['lines', 'extras']), (req) => orders.create(req.user, req.body));
     post('/pedidos/:id', 'pedidos-editar', body(orderFields, ['lines', 'extras']), (req) => orders.update(req.user, req.params.id, req.body));
+    const sendQuote = async (user, id, { text, until }, upload) => {
+      const to = await orders.quoteTarget(user, id);
+      if (upload && to.kind !== 'whatsapp') throw new Refused('Por enquanto, imagens só vão pelo WhatsApp');
+      if (upload && text.length > 1000) throw new Refused('Com imagem, o texto pode ter até 1.000 letras');
+      const file = upload && await upload();
+      if (file && file.kind !== 'imagem') throw new Refused('Escolha uma imagem');
+      const { sent } = await inbox.reply(user.tenantId, to.conversation, text, 'usuaria', file ?? null, user.id);
+      return orders.quoted(user, id, { text, until, total: to.total, image: file ? sent : null });
+    };
+    post('/pedidos/:id/orcamento', 'pedidos-editar', body({ text: str(4000, 1), until: date }, ['text']), (req) => sendQuote(req.user, req.params.id, req.body));
+    api.register(async (up) => {
+      up.removeAllContentTypeParsers();
+      up.addContentTypeParser('*', (req, stream, done) => done(null, stream));
+      up.post('/pedidos/:id/orcamento/imagem', { ...needs('pedidos-editar'), schema: { params }, bodyLimit: MAX }, async (req) => {
+        const text = (key) => { try { return decodeURIComponent(req.headers[key] ?? ''); } catch { return ''; } };
+        if (!req.body || !text('x-texto').trim()) throw new Refused('Escreva o orçamento e escolha a imagem');
+        const until = /^\d{4}-\d{2}-\d{2}$/.test(text('x-validade')) ? text('x-validade') : null;
+        return sendQuote(req.user, req.params.id, { text: text('x-texto'), until }, () => media.fromUser(req.user.tenantId, req.body, req.headers['content-type'], text('x-nome')));
+      });
+    });
+    post('/pedidos/:id/aprovar', 'pedidos-editar', null, (req) => orders.approve(req.user, req.params.id));
     post('/pedidos/:id/etapa', 'pedidos', body({ stage: { type: 'string', enum: ['sinal', 'comprar', 'produzir', 'pronto', 'enviado'] } }), (req) => orders.move(req.user, req.params.id, req.body.stage));
     post('/pedidos/:id/cancelar', 'pedidos-editar', body({ giveBack: flag }), (req) => orders.cancel(req.user, req.params.id, req.body.giveBack));
     post('/pedidos/:id/pagamentos', ['pedidos-editar', 'financeiro'], body({ amount: number(0.01, 9_999_999) }), (req) => orders.pay(req.user, req.params.id, req.body.amount));

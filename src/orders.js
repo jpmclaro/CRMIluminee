@@ -83,6 +83,13 @@ export function createOrders(db) {
   };
   const fields = (d) => [d.eventOn || null, d.shipBy || null, d.address?.trim() ?? '', d.notes?.trim() ?? '', d.freight ?? 0, d.discount ?? 0];
 
+  async function setLead(c, user, lead, status) {
+    const { rows: [old] } = await c.query('select status from leads where id = $1 for update', [lead]);
+    if (old.status === status) return;
+    await c.query('update leads set status = $2 where id = $1', [lead, status]);
+    await c.query("insert into events (tenant_id, user_id, lead_id, kind, detail) values ($1, $2, $3, 'situacao', $4)", [user.tenantId, user.id, lead, { de: old.status, para: status }]);
+  }
+
   async function detail(c, user, id) {
     const { rows: [o] } = await c.query(`select o.*, ${paid} as paid from orders o where o.id = $1`, [id]);
     if (!o) throw new Refused('Pedido não encontrado');
@@ -91,6 +98,12 @@ export function createOrders(db) {
     const { rows: needs } = await c.query('select n.item_id as item, i.name, i.unit, n.qty, n.extra, i.on_hand from order_needs n join items i on i.tenant_id = n.tenant_id and i.id = n.item_id where n.order_id = $1 order by i.name, n.extra', [id]);
     const { rows: events } = await c.query('select e.detail, e.created_at, u.name as user from events e join users u on u.tenant_id = e.tenant_id and u.id = e.user_id where e.order_id = $1 order by e.id desc limit 50', [id]);
     const { missing } = await plan(c);
+    if (o.stage === 'orcamento' && !can(user.role, 'pedidos-editar')) throw new Refused('Pedido não encontrado');
+    if (!money) {
+      delete o.quote;
+      // O histórico também guarda valores: sem permissão, vai só o que aconteceu.
+      for (const e of events) for (const k of ['valor', 'de', 'para']) if (typeof e.detail[k] === 'number') delete e.detail[k];
+    }
     const out = { order: hide(user, o), lines: money ? lines : lines.map(({ price, ...l }) => l), needs, events, missing: missing.get(id) ?? [], stages: FLOWS[(await settingsOf(c, user.tenantId)).mode] };
     // Custo dos insumos: o que saiu de fato ou, antes disso, o custo médio de hoje.
     if (money && can(user.role, 'estoque')) out.cost = cents((await c.query(o.consumed_at
@@ -99,7 +112,8 @@ export function createOrders(db) {
     if (out.cost !== undefined) out.costless = (await c.query('select distinct i.name from order_needs n join items i on i.tenant_id = n.tenant_id and i.id = n.item_id where n.order_id = $1 and i.cost = 0 order by i.name', [id])).rows.map((r) => r.name);
     if (money) out.payments = (await c.query('select p.id, p.amount, p.created_at, u.name as user from payments p join users u on u.tenant_id = p.tenant_id and u.id = p.user_id where p.order_id = $1 and p.voided_at is null order by p.created_at', [id])).rows;
     if (can(user.role, 'conversas') && o.lead_id) {
-      out.conversation = (await c.query('select id from conversations where lead_id = $1 order by last_message_at desc nulls last limit 1', [o.lead_id])).rows[0]?.id;
+      const { rows: [v] } = await c.query('select id, kind, last_inbound_at from conversations where lead_id = $1 order by last_message_at desc nulls last limit 1', [o.lead_id]);
+      if (v) Object.assign(out, { conversation: v.id, channel: v.kind, answered: !!o.quote && v.last_inbound_at > new Date(o.quote.sent_at) });
       // Imagens da conversa, para escolher a que a produção deve seguir.
       out.photos = (await c.query(`select m.id from messages m join conversations v on v.tenant_id = m.tenant_id and v.id = m.conversation_id
         where v.lead_id = $1 and m.media->>'kind' = 'imagem' and m.media->>'state' = 'pronta' order by m.seq desc limit 12`, [o.lead_id])).rows.map((m) => m.id);
@@ -113,13 +127,16 @@ export function createOrders(db) {
       const { missing } = await plan(c);
       const { rows } = await c.query(`select o.id, o.number, o.customer, o.lead_id, o.stage, o.event_on, o.ship_by, o.total, o.sent_at, ${paid} as paid,
         (select string_agg(case when qty = 1 then '' else trim_scale(qty)::text || ' × ' end || description, ', ' order by l.id) from order_lines l where l.order_id = o.id) as title
-        from orders o where o.stage <> 'cancelado' and (o.stage <> 'enviado' or o.sent_at > now() - interval '30 days')
+        from orders o where o.stage not in ('orcamento','cancelado') and (o.stage <> 'enviado' or o.sent_at > now() - interval '30 days')
         order by o.ship_by nulls last, o.number`);
       // Pedido parado em produção quando a empresa passou a só revender continua à vista, em Separar.
       const flow = FLOWS[mode];
       return { stages: flow.map((id) => ({ id, name: LABELS[mode][id] })),
+        quotes: !can(user.role, 'pedidos-editar') ? [] : (await c.query(`select o.id, o.number, o.customer, o.lead_id, o.total, o.quote->>'sent_at' as sent_at, coalesce((o.quote->>'changed')::boolean, false) as changed,
+            coalesce((select max(v.last_inbound_at) from conversations v where v.lead_id = o.lead_id) > (o.quote->>'sent_at')::timestamptz, false) as answered
+          from orders o where o.stage = 'orcamento' order by o.number desc`)).rows,
         // Quem já tem pedido não aparece de novo como negócio fechado.
-        leads: (await c.query("select distinct lead_id from orders where lead_id is not null and stage <> 'cancelado'")).rows.map((r) => r.lead_id),
+        leads: (await c.query("select distinct lead_id from orders where lead_id is not null and stage not in ('orcamento','cancelado')")).rows.map((r) => r.lead_id),
         orders: rows.map((o) => hide(user, { ...o, column: flow.includes(o.stage) ? o.stage : 'comprar', missing: missing.get(o.id)?.length ?? 0 })) };
     }),
     get: (user, id) => tx(user, (c) => detail(c, user, id)),
@@ -134,25 +151,21 @@ export function createOrders(db) {
       if (!customer) throw new Refused('Diga o nome do cliente');
       await c.query('select pg_advisory_xact_lock(hashtextextended($1, 3))', [user.tenantId]);
       const { rows: [o] } = await c.query(
-        `insert into orders (tenant_id, number, lead_id, customer, event_on, ship_by, address, notes, freight, discount, total)
-         values ($1, (select coalesce(max(number), 0) + 1 from orders), $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id, number`,
-        [user.tenantId, d.lead || null, customer, ...fields(d), totalOf(d)]);
+        `insert into orders (tenant_id, number, lead_id, customer, event_on, ship_by, address, notes, freight, discount, total, stage)
+         values ($1, (select coalesce(max(number), 0) + 1 from orders), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id, number`,
+        [user.tenantId, d.lead || null, customer, ...fields(d), totalOf(d), d.quote ? 'orcamento' : 'sinal']);
       await setLines(c, user, o.id, d);
-      await log(c, user, o.id, { acao: 'criou' });
-      if (d.lead) {
-        const { rows: [old] } = await c.query('select status from leads where id = $1 for update', [d.lead]);
-        await c.query("update leads set status = 'fechado' where id = $1", [d.lead]);
-        if (old.status !== 'fechado') await c.query("insert into events (tenant_id, user_id, lead_id, kind, detail) values ($1, $2, $3, 'situacao', $4)", [user.tenantId, user.id, d.lead, { de: old.status, para: 'fechado' }]);
-      }
+      await log(c, user, o.id, { acao: d.quote ? 'orcou' : 'criou' });
+      if (d.lead) await setLead(c, user, d.lead, d.quote ? 'orcamento' : 'fechado');
       return { id: o.id };
     }),
 
     update: (user, id, d) => tx(user, async (c) => {
       const o = await locked(c, id);
-      if (!['sinal', 'comprar'].includes(o.stage) || o.consumed_at) throw new Refused('Para mudar os itens, volte o pedido para antes da produção ou do envio');
+      if (!['orcamento', 'sinal', 'comprar'].includes(o.stage) || o.consumed_at) throw new Refused('Para mudar os itens, volte o pedido para antes da produção ou do envio');
       const total = totalOf(d);
       if (total < o.paid) throw new Refused('O total ficaria menor que o valor já recebido');
-      await c.query('update orders set customer = coalesce($2, customer), event_on = $3, ship_by = $4, address = $5, notes = $6, freight = $7, discount = $8, total = $9 where id = $1',
+      await c.query('update orders set customer = coalesce($2, customer), event_on = $3, ship_by = $4, address = $5, notes = $6, freight = $7, discount = $8, total = $9, quote = quote || \'{"changed":true}\' where id = $1',
         [id, d.customer?.trim() || null, ...fields(d), total]);
       await setLines(c, user, id, d);
       await log(c, user, id, { acao: 'alterou', ...(total !== o.total && { de: o.total, para: total }) });
@@ -164,6 +177,7 @@ export function createOrders(db) {
       const { mode, deposit } = await settingsOf(c, user.tenantId);
       const mine = moves(user.role);
       if (o.stage === to) return { ok: true };
+      if (o.stage === 'orcamento') throw new Refused('Marque antes que o cliente aprovou o orçamento');
       if (!FLOWS[mode].includes(to)) throw new Refused('Etapa não encontrada');
       if (!mine.includes(o.stage) || !mine.includes(to)) throw new Refused('O seu perfil não pode fazer essa mudança');
       if (deposit && to !== 'sinal' && o.total > 0 && !o.paid) throw new Refused('Registre o pagamento do sinal antes de passar o pedido adiante');
@@ -194,6 +208,7 @@ export function createOrders(db) {
     pay: (user, id, amount) => tx(user, async (c) => {
       const o = await locked(c, id);
       if (o.stage === 'cancelado') throw new Refused('Este pedido foi cancelado');
+      if (o.stage === 'orcamento') throw new Refused('Marque antes que o cliente aprovou o orçamento');
       if (cents(o.paid + amount) > o.total) throw new Refused('O valor é maior do que falta receber');
       await c.query('insert into payments (tenant_id, order_id, amount, user_id) values ($1, $2, $3, $4)', [user.tenantId, id, amount, user.id]);
       await log(c, user, id, { acao: 'recebeu', valor: amount });
@@ -212,9 +227,36 @@ export function createOrders(db) {
       const ok = message === null || (await c.query(`select 1 from messages m join conversations v on v.tenant_id = m.tenant_id and v.id = m.conversation_id
         where m.id = $1 and v.lead_id = $2 and m.media->>'kind' = 'imagem' and m.media->>'state' = 'pronta'`, [message, o.lead_id])).rowCount;
       if (!ok) throw new Refused('Escolha uma imagem da conversa com este cliente');
-      await c.query('update orders set image_id = $2 where id = $1', [id, message]);
+      await c.query('update orders set image_id = $2, quote = quote || \'{"changed":true}\' where id = $1', [id, message]);
       return { ok: true };
     }),
+    // Antes de enviar: por qual conversa vai, e com que total.
+    quoteTarget: (user, id) => tx(user, async (c) => {
+      const o = await locked(c, id);
+      if (o.stage !== 'orcamento') throw new Refused('Este orçamento já foi aprovado ou descartado');
+      const { rows: [v] } = o.lead_id ? await c.query('select id, kind from conversations where lead_id = $1 order by last_message_at desc nulls last limit 1', [o.lead_id]) : { rows: [] };
+      if (!v) throw new Refused('Este orçamento não tem uma conversa. Copie o texto e envie por onde vocês se falam.');
+      return { conversation: v.id, kind: v.kind, total: o.total, image: o.image_id };
+    }),
+    // Guarda o que o cliente recebeu, para a aprovação valer sobre aquilo.
+    quoted: (user, id, { text, until, total, image }) => tx(user, async (c) => {
+      const o = await locked(c, id);
+      // Se alguém alterou enquanto a mensagem saía, o que o cliente tem já não é o atual.
+      const changed = o.total !== total;
+      await c.query('update orders set image_id = coalesce($2, image_id), quote = $3 where id = $1', [id, image, { sent_at: new Date().toISOString(), text, total, image: image ?? o.image_id, until: until || null, ...(changed && { changed }) }]);
+      await log(c, user, id, { acao: 'enviou', valor: total });
+      await setLead(c, user, o.lead_id, 'orcamento');
+      return { ok: true };
+    }),
+    approve: (user, id) => tx(user, async (c) => {
+      const o = await locked(c, id);
+      if (o.stage !== 'orcamento') throw new Refused('Este orçamento já foi aprovado ou descartado');
+      await c.query("update orders set stage = 'sinal', approved_at = now() where id = $1", [id]);
+      await log(c, user, id, { acao: 'aprovou', valor: o.total, imagem: o.image_id });
+      if (o.lead_id) await setLead(c, user, o.lead_id, 'fechado');
+      return { ok: true };
+    }),
+
     // A produção vê a imagem do pedido sem ter acesso à conversa.
     image: (user, id) => tx(user, async (c) => {
       const { rows: [m] } = await c.query('select m.media from orders o join messages m on m.tenant_id = o.tenant_id and m.id = o.image_id where o.id = $1', [id]);

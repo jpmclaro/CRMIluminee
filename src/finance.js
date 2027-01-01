@@ -32,7 +32,7 @@ export function createFinance(db) {
         where m.on_date >= $1::date and m.on_date < $1::date + interval '1 month' order by m.on_date desc, m.created_at desc`, [start]);
       // Pedido que ainda espera o sinal não é dinheiro certo: fica fora do que falta receber.
       const { rows: orders } = await c.query(`select * from (select o.id, o.number, o.customer, o.ship_by, o.total - coalesce((select sum(amount) from payments p where p.tenant_id = o.tenant_id and p.order_id = o.id and p.voided_at is null), 0) as amount
-        from orders o where o.stage not in ('sinal','cancelado')) x where amount > 0 order by ship_by nulls last, number`);
+        from orders o where o.stage not in ('orcamento','sinal','cancelado')) x where amount > 0 order by ship_by nulls last, number`);
       const { rows: bills } = await c.query(`select e.id, 'lancamento' as source, e.kind, e.description, e.amount, e.due_on, e.monthly, e.due_on < ${TODAY} as late from entries e where e.voided_at is null and e.paid_on is null
         union all select p.id, 'compra', 'saida', 'Compra' || case when p.supplier = '' then '' else ', ' || p.supplier end, p.total, p.due_on, false, coalesce(p.due_on < ${TODAY}, false)
         from purchases p where p.status <> 'cancelada' and p.paid_on is null and p.total > 0 order by due_on nulls last, description`);

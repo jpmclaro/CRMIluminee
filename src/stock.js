@@ -33,7 +33,7 @@ export async function plan(c) {
     from items i where i.supply in ('compra','estoque')`);
   const { rows: needs } = await c.query(`select n.item_id, n.order_id, sum(n.qty) as qty, o.number, o.customer, o.ship_by from order_needs n
     join orders o on o.tenant_id = n.tenant_id and o.id = n.order_id
-    where o.consumed_at is null and o.stage not in ('sinal','cancelado')
+    where o.consumed_at is null and o.stage not in ('orcamento','sinal','cancelado')
     group by n.item_id, n.order_id, o.number, o.customer, o.ship_by order by o.ship_by nulls last, o.number`);
   const all = new Map(items.map((i) => [i.id, { ...i, left: i.on_hand, reserved: 0, orders: [] }]));
   const missing = new Map();
@@ -150,7 +150,7 @@ export function createStock(db) {
       if (u) throw new Refused(`Este item faz parte de ${u.name}`);
       const open = await c.query(`select 1 from order_needs n join orders o on o.tenant_id = n.tenant_id and o.id = n.order_id where n.item_id = $1 and o.consumed_at is null and o.stage <> 'cancelado'
         union all select 1 from purchase_lines l join purchases p on p.tenant_id = l.tenant_id and p.id = l.purchase_id where l.item_id = $1 and p.status = 'pedida' limit 1`, [id]);
-      if (open.rowCount) throw new Refused('Há pedido ou compra em aberto com este item');
+      if (open.rowCount) throw new Refused('Há orçamento, pedido ou compra em aberto com este item');
       await c.query('update items set active = false where id = $1', [id]);
       return { ok: true };
     }),
