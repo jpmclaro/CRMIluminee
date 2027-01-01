@@ -72,12 +72,13 @@ Divisão, em `taskOf` (`src/agent.js`): consulta, resumo e uma mudança por vez 
 
 ## Instagram
 
-Precisa de conta profissional, um aplicativo criado no painel da Meta e o CRM acessível por HTTPS.
+Precisa de conta profissional, um portfólio empresarial na Meta, um aplicativo que pertença a ele e o CRM acessível por HTTPS. O CRM usa o Unified Login (`graph.facebook.com`), o único que a Meta abre para aplicativos novos.
 
 1. Preencha `CHAVE_SEGREDOS`, `INSTAGRAM_APP_SECRET` e `INSTAGRAM_VERIFY_TOKEN` no `.env` e repita o `docker compose up`.
-2. No painel, cadastre `https://SEU-ENDERECO/avisos/instagram` com o mesmo texto de verificação e os campos `comments` e `messages`.
-3. Permissões do token: `instagram_business_basic`, `instagram_business_manage_messages` e `instagram_business_manage_comments`.
-4. `docker compose run --rm app npm run conectar-instagram -- email-da-usuaria@exemplo.com`
+2. No painel da Meta, use o caso "Manage messaging & content on Instagram" e crie uma configuração com as permissões `instagram_basic`, `instagram_manage_messages` e `instagram_manage_comments`. O segredo do `.env` é o do aplicativo da Meta.
+3. Nos avisos (webhooks) do Instagram, cadastre `https://SEU-ENDERECO/avisos/instagram` com o mesmo texto de verificação e os campos `comments` e `messages`.
+4. Convide a conta como Instagram Tester, aceite o convite no Instagram pela web e gere o token no painel. O painel mostra se ele vence.
+5. `docker compose run --rm app npm run conectar-instagram -- email-da-usuaria@exemplo.com`
 
 ## Testes
 

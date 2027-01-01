@@ -306,7 +306,7 @@ async function draw() {
       state === 'desconectado'
         ? h('button', { className: 'pri', onclick: attempt(async () => { await api('/canais/whatsapp', {}); await draw(); }) }, 'Conectar WhatsApp')
         : h('p', {}, h('button', { onclick: attempt(async () => { if (state === 'conectado' && !confirm('Desconectar o WhatsApp do CRM?')) return; await api(`/canais/${ch.id}/desconectar`, {}); await draw(); }) }, state === 'conectado' ? 'Desconectar' : 'Cancelar')),
-      h('h2', {}, 'Instagram'), h('p', {}, ig ? `Conectado: @${ig.name}` : 'Ainda não conectado. A primeira conexão é feita na instalação.')));
+      h('h2', {}, 'Instagram'), h('p', { className: ig?.error ? 'warn' : '' }, ig ? ig.error ?? `Conectado: @${ig.name}` : 'Ainda não conectado. A primeira conexão é feita na instalação.')));
   } else if (view === 'agent') agentView();
   else if (view === 'kanban') await kanbanView();
   else if (view === 'shopping') await shoppingView();

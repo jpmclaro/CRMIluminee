@@ -1,7 +1,7 @@
 // Uso: npm run conectar-instagram -- email-da-usuaria@exemplo.com   (o token é pedido em seguida)
 import readline from 'node:readline/promises';
 import pg from 'pg';
-import { graph } from '../src/channels/instagram.js';
+import { API, graph } from '../src/channels/instagram.js';
 import { seal } from '../src/secrets.js';
 
 const c = new pg.Client({ connectionString: process.env.ADMIN_DATABASE_URL });
@@ -10,10 +10,17 @@ const { rows: [u] } = await c.query('select tenant_id from users where email = $
 if (!u) { console.error('Usuária não encontrada'); process.exit(1); }
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 const token = (await rl.question('Token de acesso do Instagram: ')).trim();
+const { data: accounts = [] } = await graph(`${API}/me/assigned_instagram_accounts?fields=id,username`, token);
+if (!accounts.length) { console.error('Este acesso não inclui nenhuma conta do Instagram. Confira se a conta é profissional e se ela foi escolhida ao gerar o acesso.'); process.exit(1); }
+let me = accounts[0];
+if (accounts.length > 1) {
+  accounts.forEach((a, i) => console.log(`${i + 1}. @${a.username}`));
+  me = accounts[Number(await rl.question('Número da conta: ')) - 1];
+  if (!me) { console.error('Conta não encontrada'); process.exit(1); }
+}
 rl.close();
-const me = await graph('https://graph.instagram.com/v25.0/me?fields=user_id,username', token);
-await graph('https://graph.instagram.com/v25.0/me/subscribed_apps', token, { subscribed_fields: 'comments,messages' });
-const id = String(me.user_id);
+const id = String(me.id);
+await graph(`${API}/${id}/subscribed_apps?subscribed_fields=messages,comments`, token, {});
 await c.query('begin');
 const { rows: [old] } = await c.query('select * from channel_routes where external_id = $1', [id]);
 if (old && old.tenant_id !== u.tenant_id) throw new Error('Esta conta já está em outra empresa');
