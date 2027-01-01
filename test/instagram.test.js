@@ -14,7 +14,7 @@ process.env.CHAVE_SEGREDOS = 'chave-de-teste';
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
 const name = `crm_ig_${process.pid}`;
 const url = (app) => { const u = new URL(base); u.pathname = name; if (app) { u.username = 'crm_app'; u.password = 'teste'; } return u.href; };
-let root, db, app, inbox, t, calls = [];
+let root, db, app, inbox, t, instagram, broken = 0, calls = [];
 
 before(async () => {
   root = new pg.Client({ connectionString: base });
@@ -28,8 +28,9 @@ before(async () => {
   const { rows: [ch] } = await c.query("insert into channels (tenant_id, kind, name, external_id, secret) values ($1, 'instagram', 'loja', '900', $2) returning id", [t, seal('token-x')]);
   await c.query("insert into channel_routes values ('900', $1, $2)", [t, ch.id]);
   await c.end();
-  const instagram = createInstagram({ db, receive: (...a) => inbox.receive(...a), call: async (u, token, data) => {
+  instagram = createInstagram({ db, receive: (...a) => inbox.receive(...a), call: async (u, token, data) => {
     calls.push({ u, token, data });
+    if (broken) throw Object.assign(new Error('Instagram: acesso vencido'), { code: broken });
     if (!data) return { name: 'Bruna Lima' };
     // A cópia chega antes da confirmação do envio.
     if (data.recipient.id) await hook({ messaging: [{ sender: { id: '900' }, recipient: { id: '77' }, timestamp: Date.now(), message: { mid: 'out1', text: data.message.text, is_echo: true } }] });
@@ -61,6 +62,7 @@ test('comentário e direct da mesma pessoa ficam no mesmo lead, e cada resposta 
   await inbox.reply(t, c.id, 'Te chamo no direct');
   assert.deepEqual(calls.at(-1).data.recipient, { comment_id: 'c1' });
   assert.equal(calls.at(-1).token, 'token-x');
+  assert.equal(calls.at(-1).u, 'https://graph.facebook.com/v27.0/900/messages');
 
   await hook({ messaging: [{ sender: { id: '77' }, recipient: { id: '900' }, timestamp: Date.now(), message: { mid: 'in1', text: 'oi' } }] });
   const list = await inbox.list(t);
@@ -70,4 +72,16 @@ test('comentário e direct da mesma pessoa ficam no mesmo lead, e cada resposta 
   const r = await inbox.reply(t, d.id, 'São 90 reais');
   assert.equal(r.messages.filter((m) => m.direction === 'saida').length, 1);
   await assert.rejects(inbox.reply(t, d.id, 'á'.repeat(501)), /Encurte/);
+});
+
+test('acesso vencido aparece em Canais e some quando volta a funcionar', async () => {
+  const sessao = (await app.inject({ method: 'POST', url: '/api/entrar', payload: { email: 'a@exemplo.test', password: 'senha-de-teste' } })).cookies[0].value;
+  const state = async () => (await app.inject({ url: '/api/canais', cookies: { sessao } })).json()[0];
+  assert.equal((await state()).state, 'conectado');
+  broken = 2; await instagram.verify(); // falha passageira da Meta
+  assert.equal((await state()).state, 'conectado');
+  broken = 190; await instagram.verify();
+  assert.match((await state()).error, /venceu/);
+  broken = 0; await instagram.verify();
+  assert.equal((await state()).state, 'conectado');
 });

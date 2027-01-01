@@ -27,5 +27,5 @@ for (const { id } of (await db.pool.query('select id from tenants')).rows) {
   const { rows } = await db.tenant(id, (c) => c.query("select id from channels where kind = 'whatsapp_qr'"));
   for (const ch of rows) whatsapp.resume(id, ch.id).catch((e) => console.error('WhatsApp não iniciou:', e.message));
 }
-setInterval(() => instagram.refresh(), 7 * 86400e3).unref();
+setInterval(() => instagram.verify(), 7 * 86400e3).unref();
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, async () => { await app.close(); whatsapp.close(); await db.close(); process.exit(0); });
