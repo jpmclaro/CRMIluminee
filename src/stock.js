@@ -98,6 +98,8 @@ export function createStock(db) {
       throw e;
     }
     await c.query('update items set minutes = $2 where id = $1', [id, d.minutes ?? null]);
+    if (!sells || d.supply === 'servico') await c.query('update items set ncm = null where id = $1', [id]);
+    else if (d.ncm !== undefined) await c.query('update items set ncm = $2 where id = $1', [id, d.ncm || null]);
     // Custo de quem já tinha o item antes do CRM. Depois da primeira compra, ele sai das compras.
     if (d.supply === 'compra' && d.cost !== undefined) await c.query("update items set cost = $2 where id = $1 and not exists (select 1 from stock_moves where item_id = $1 and kind = 'compra')", [id, d.cost]);
     // Quem não vê valores não os altera, nem por engano.
@@ -117,7 +119,7 @@ export function createStock(db) {
 
   return {
     list: (user) => tx(user, async (c) => {
-      const { rows } = await c.query(`select i.id, i.name, i.unit, i.buy_unit, i.buy_factor, i.supply, i.sells, i.price, i.min_stock, i.on_hand, i.cost, i.minutes,
+      const { rows } = await c.query(`select i.id, i.name, i.unit, i.buy_unit, i.buy_factor, i.supply, i.sells, i.price, i.min_stock, i.on_hand, i.cost, i.minutes, i.ncm,
         exists(select 1 from stock_moves m where m.item_id = i.id and m.kind = 'compra') as bought,
         (select coalesce(json_agg(json_build_object('item', p.part_id, 'qty', p.qty)), '[]') from item_parts p where p.item_id = i.id) as parts,
         (select coalesce(json_agg(json_build_object('id', o.id, 'grp', o.grp, 'name', o.name, 'standard', o.standard, 'priceAdd', o.price_add,

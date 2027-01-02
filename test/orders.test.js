@@ -8,6 +8,7 @@ import { createInbox } from '../src/inbox.js';
 import { createAgent } from '../src/agent.js';
 import { createServer } from '../src/server.js';
 import { yearly } from '../src/revenue.js';
+import { kindOf, show } from '../public/documento.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
 const name = `crm_pedidos_${process.pid}`;
@@ -400,4 +401,57 @@ test('limites do ano por tipo de empresa', () => {
   assert.equal(of({ regime: 'simples' }, 2027, 100, 900).counted, 100);
   assert.equal(of({ regime: 'mei' }, 2027, 100, 900).counted, 900);
   assert.equal(of({ regime: 'outro' }, 2027, 100).limit, null);
+});
+
+test('CPF e CNPJ: confere os dígitos, com e sem letras', () => {
+  const ok = { '529.982.247-25': 'cpf', '11.222.333/0001-81': 'cnpj', '12.ABC.345/01DE-35': 'cnpj', '12abc34501de35': 'cnpj' };
+  for (const [n, kind] of Object.entries(ok)) assert.equal(kindOf(n), kind, n);
+  for (const n of ['', '529.982.247-24', '111.111.111-11', '00000000000000', '11.222.333/0001-80', '12ABC34501DE36', '123']) assert.equal(kindOf(n), null, n);
+  assert.deepEqual(['52998224725', '12ABC34501DE35'].map(show), ['529.982.247-25', '12.ABC.345/01DE-35']);
+});
+
+test('documento do cliente: opcional, decide se é empresa e não aparece para a produção', async () => {
+  const { conversationId } = await inbox.receive(a.tenantId, channel, { id: 'd1', conversationId: 'Duda', name: 'Duda', kind: 'whatsapp', text: 'oi' });
+  const duda = (await ok('dona', 'GET', `/conversas/${conversationId}`)).conversation.lead_id;
+  const lines = [{ description: 'Kit', qty: 1, price: 100 }];
+  assert.deepEqual(await ok('julia', 'GET', `/clientes/${duda}/comprador`), {});
+  await refused(/não é válido/, 'dona', 'POST', '/pedidos', { lead: duda, lines, extras: [], document: '123' });
+  const id = await order(lines, { lead: duda, document: '12.abc.345/01de-35', company: false });
+  const { order: o } = await open(id);
+  assert.deepEqual([o.document, o.company], ['12ABC34501DE35', true]);
+  assert.deepEqual(await ok('julia', 'GET', `/clientes/${duda}/comprador`), { document: '12ABC34501DE35', company: true });
+  assert.deepEqual(await ok('outra', 'GET', `/clientes/${duda}/comprador`), {});
+  const set = (who, d) => call(who, 'POST', `/pedidos/${id}/comprador`, d);
+  await refused(/outra coisa/, 'dona', 'POST', `/pedidos/${id}/comprador`, { company: false });
+  assert.equal((await set('dona', {})).statusCode, 400);
+  assert.equal((await set('fabi', { document: '529.982.247-25' })).statusCode, 200);
+  assert.equal((await open(id)).order.company, false);
+  const seen = JSON.stringify(await open(id, 'rafa')) + JSON.stringify(await ok('rafa', 'GET', '/pedidos'));
+  assert.ok(!seen.includes('52998224725') && !seen.includes('12ABC34501DE35'));
+  assert.equal((await call('rafa', 'GET', `/clientes/${duda}/comprador`)).statusCode, 403);
+  // Apagar o número mantém o que se sabia sobre o cliente.
+  assert.equal((await set('dona', { document: '' })).statusCode, 200);
+  assert.deepEqual([(await open(id)).order.document, (await open(id)).order.company], [null, false]);
+  const plainOrder = await order(lines);
+  assert.deepEqual([(await open(plainOrder)).order.document, (await open(plainOrder)).order.company], [null, null]);
+});
+
+test('NCM: opcional, com busca pelo nome, e só no que é vendido', async () => {
+  const find = async (q, who = 'rafa') => (await ok(who, 'GET', `/ncm?q=${encodeURIComponent(q)}`)).map((r) => r.code);
+  assert.ok((await find('vela')).slice(0, 3).includes('34060000'));
+  assert.deepEqual(await find('velas'), await find('vela'));
+  assert.ok((await find('perfumar ambientes')).includes('33074900'));
+  assert.deepEqual(await find('3406.00.00'), ['34060000']);
+  assert.deepEqual(await find('xyzabc'), []);
+  assert.equal((await call('julia', 'GET', '/ncm?q=vela')).statusCode, 403);
+  const d = { name: 'Vela com NCM', unit: 'un', supply: 'estoque', sells: true };
+  const { id } = await ok('dona', 'POST', '/itens', { ...d, ncm: '34060000' });
+  const ncm = async () => (await ok('dona', 'GET', '/itens')).find((i) => i.id === id).ncm;
+  await ok('dona', 'POST', `/itens/${id}`, d);
+  assert.equal(await ncm(), '34060000', 'tela antiga, sem o campo, não apaga o código');
+  assert.equal((await call('dona', 'POST', `/itens/${id}`, { ...d, ncm: '3406' })).statusCode, 400);
+  await ok('dona', 'POST', `/itens/${id}`, { ...d, ncm: '' });
+  assert.equal(await ncm(), null);
+  const { id: wax } = await ok('dona', 'POST', '/itens', { ...d, name: 'Insumo com NCM', supply: 'compra', sells: false, ncm: '34060000' });
+  assert.equal((await ok('dona', 'GET', '/itens')).find((i) => i.id === wax).ncm, null);
 });

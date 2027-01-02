@@ -7,6 +7,7 @@ import { changePassword, login, logout, userFor } from './auth.js';
 import { Refused } from './inbox.js';
 import { MAX } from './media.js';
 import { createTeam } from './team.js';
+import { searchNcm } from './ncm.js';
 import { REGIMES } from './revenue.js';
 import { createStock } from './stock.js';
 import { createFinance } from './finance.js';
@@ -26,7 +27,7 @@ const list = (items, maxItems = 100, minItems = 0) => ({ type: 'array', items, m
 const date = { anyOf: [{ type: 'string', format: 'date' }, { type: 'string', maxLength: 0 }] };
 const parts = list(body({ item: uuid, qty }), 50);
 const itemBody = body({
-  name: str(120, 1), unit: str(10, 1), buyUnit: str(20), buyFactor: qty, supply: { type: 'string', enum: ['compra', 'estoque', 'encomenda', 'servico'] }, sells: flag, price: money, minStock: money, minutes: number(0, 100_000), cost: money,
+  name: str(120, 1), unit: str(10, 1), buyUnit: str(20), buyFactor: qty, supply: { type: 'string', enum: ['compra', 'estoque', 'encomenda', 'servico'] }, sells: flag, price: money, minStock: money, minutes: number(0, 100_000), cost: money, ncm: { type: 'string', pattern: '^(\\d{8})?$' },
   parts, options: list(body({ grp: str(40, 1), name: str(80, 1), standard: flag, priceAdd: money, parts }, ['grp', 'name', 'parts'])),
 }, ['name', 'unit', 'supply', 'sells']);
 const orderFields = {
@@ -209,9 +210,11 @@ export async function createServer({ db, inbox, agent, greeter, whatsapp, instag
     read('/pedidos', ['pedidos'], (req) => orders.board(req.user));
     read('/pedidos/:id', ['pedidos'], (req) => orders.get(req.user, req.params.id));
     read('/pedidos/:id/imagem', ['pedidos'], async (req, reply) => sendMedia(req, reply, await orders.image(req.user, req.params.id)));
-    post('/pedidos', 'pedidos-editar', body({ lead: uuid, quote: flag, company: flag, ...orderFields }, ['lines', 'extras']), (req) => orders.create(req.user, req.body));
+    post('/pedidos', 'pedidos-editar', body({ lead: uuid, quote: flag, company: flag, document: str(20), ...orderFields }, ['lines', 'extras']), (req) => orders.create(req.user, req.body));
     post('/pedidos/:id', 'pedidos-editar', body(orderFields, ['lines', 'extras']), (req) => orders.update(req.user, req.params.id, req.body));
-    post('/pedidos/:id/comprador', ['pedidos-editar', 'financeiro'], body({ company: flag }), (req) => orders.setCompany(req.user, req.params.id, req.body.company));
+    post('/pedidos/:id/comprador', ['pedidos-editar', 'financeiro'], { ...body({ company: flag, document: str(20) }, []), minProperties: 1 }, (req) => orders.setBuyer(req.user, req.params.id, req.body));
+    read('/clientes/:id/comprador', ['pedidos-editar'], (req) => orders.lastBuyer(req.user, req.params.id));
+    api.get('/ncm', { ...needs('estoque'), schema: { querystring: { type: 'object', properties: { q: str(60, 2) }, required: ['q'] } } }, (req) => searchNcm(req.query.q));
     const sendQuote = async (user, id, { text, until }, upload) => {
       const to = await orders.quoteTarget(user, id);
       if (upload && to.kind !== 'whatsapp') throw new Refused('Por enquanto, imagens só vão pelo WhatsApp');

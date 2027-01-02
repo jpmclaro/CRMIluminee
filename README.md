@@ -45,6 +45,8 @@ Compras mostra o que falta para os pedidos confirmados, pelo prazo de envio, e p
 
 O assistente ainda não consulta nem muda pedidos.
 
+O pedido aceita CPF ou CNPJ, inclusive o CNPJ com letras, e o produto aceita o código fiscal (NCM), com busca pelo nome. Os dois são opcionais e preparam a emissão de notas. O documento diz se o cliente é empresa e só aparece para quem vê valores. A tabela em `src/ncm.tsv` vem do repositório da Receita Federal e é a vigente em 2/1/2027.
+
 ## Preço
 
 Em Preços, a dona diz quanto quer ganhar por mês, quantas horas trabalha por semana, os gastos fixos, as taxas e o lucro. Cada produto informa o tempo de fazer uma unidade. Preço mínimo = (insumos + tempo × valor da hora) ÷ (1 − taxas − lucro). O valor da hora é o ganho mais os gastos fixos, divididos pelas horas do mês.
