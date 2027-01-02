@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
-import { seal, unseal } from '../secrets.js';
+import { unseal } from '../secrets.js';
 
-const HOST = 'https://graph.instagram.com';
-const API = `${HOST}/v25.0`;
+// Unified Login: o único acesso que a Meta abre para aplicativos novos.
+export const API = 'https://graph.facebook.com/v27.0';
 
 export async function graph(url, token, data) {
   const res = await fetch(url, {
@@ -12,7 +12,7 @@ export async function graph(url, token, data) {
     signal: AbortSignal.timeout(15000),
   });
   const out = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`Instagram: ${out.error?.message ?? res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`Instagram: ${out.error?.message ?? res.status}`), { code: out.error?.code });
   return out;
 }
 
@@ -45,13 +45,24 @@ export function parseEvents(payload) {
 }
 
 export function createInstagram({ db, receive, call = graph }) {
-  const names = new Map();
+  const names = new Map(), expired = new Set();
+  let checked = 0;
   const token = (tenantId, channelId) => db.tenant(tenantId, async (c) =>
     unseal((await c.query('select secret from channels where id = $1', [channelId])).rows[0].secret));
+  async function ask(tenantId, channelId, url, data) {
+    try {
+      const out = await call(url, await token(tenantId, channelId), data);
+      expired.delete(channelId);
+      return out;
+    } catch (e) {
+      if (e.code === 190) expired.add(channelId);
+      throw e;
+    }
+  }
 
   async function nameOf(route, person) {
     if (!names.has(person)) {
-      const p = await call(`${API}/${person}?fields=name,username`, await token(route.tenant_id, route.channel_id)).catch(() => null);
+      const p = await ask(route.tenant_id, route.channel_id, `${API}/${person}?fields=name,username`).catch(() => null);
       if (!p) return `Instagram ${person.slice(-4)}`;
       if (names.size > 5000) names.clear();
       names.set(person, p.name || p.username);
@@ -69,16 +80,19 @@ export function createInstagram({ db, receive, call = graph }) {
     },
     async send({ tenantId, channel, conversation, text }) {
       const recipient = conversation.kind === 'comentario' ? { comment_id: conversation.external_id } : { id: conversation.external_id };
-      const r = await call(`${API}/${channel.external_id}/messages`, await token(tenantId, channel.id), { recipient, message: { text } });
+      const r = await ask(tenantId, channel.id, `${API}/${channel.external_id}/messages`, { recipient, message: { text } });
       return { externalId: r.message_id };
     },
-    // O acesso vence em 60 dias: renovar toda semana evita que o canal pare.
-    async refresh() {
-      for (const r of (await db.pool.query('select * from channel_routes')).rows) try {
-        const old = await token(r.tenant_id, r.channel_id);
-        const { access_token } = await call(`${HOST}/refresh_access_token?grant_type=ig_refresh_token`, old);
-        if (access_token) await db.tenant(r.tenant_id, (c) => c.query('update channels set secret = $2 where id = $1', [r.channel_id, seal(access_token)]));
-      } catch (e) { console.error('Acesso do Instagram não renovado:', e.message); }
+    // Pela configuração do aplicativo, o acesso pode vencer. Conferir toda semana mostra isso em Canais antes de um cliente ficar sem resposta.
+    async verify() {
+      for (const r of (await db.pool.query('select * from channel_routes')).rows)
+        await ask(r.tenant_id, r.channel_id, `${API}/${r.external_id}?fields=username`).catch((e) => console.error('Acesso do Instagram não conferido:', e.message));
+    },
+    status(channelId) {
+      if (!expired.has(channelId)) return { state: 'conectado' };
+      // Quem reconecta pelo comando vê a tela se corrigir sozinha.
+      if (Date.now() - checked > 60e3) { checked = Date.now(); this.verify().catch(() => {}); }
+      return { state: 'desconectado', error: 'O acesso ao Instagram venceu ou foi retirado. Gere outro no painel da Meta e conecte de novo.' };
     },
   };
 }

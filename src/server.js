@@ -161,7 +161,7 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
     api.post('/equipe/:id/senha', { ...needs('equipe'), schema: { params } }, (req) => team.resetPassword(req.user, req.params.id));
     api.get('/canais', needs('canais'), (req) => db.tenant(req.user.tenantId, async (c) => {
       const { rows } = await c.query("select id, kind, name, known_at, (select count(*)::int from known_contacts k where k.channel_id = channels.id) as known from channels where kind in ('whatsapp_qr', 'instagram')");
-      return rows.map((r) => (r.kind === 'instagram' ? { ...r, state: 'conectado' } : { ...r, ...whatsapp.status(r.id) }));
+      return rows.map((r) => (r.kind === 'instagram' ? { ...r, ...instagram.status(r.id) } : { ...r, ...whatsapp.status(r.id) }));
     }));
     api.post('/canais/whatsapp', needs('canais'), async (req) => {
       const t = req.user.tenantId;
