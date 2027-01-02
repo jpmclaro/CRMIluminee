@@ -51,6 +51,10 @@ Em Preços, a dona diz quanto quer ganhar por mês, quantas horas trabalha por s
 
 O pedido mostra a mesma conta com a embalagem, o tempo, o frete e o desconto dele. Falta de custo ou de tempo aparece como aviso. Só a dona vê essa conta. Ela fica em `public/preco.js`.
 
+## Primeira resposta automática
+
+Em Canais, a dona liga e escreve uma mensagem que o CRM envia uma só vez a quem escreve pela primeira vez. Ela começa desligada, não usa IA e não vai para quem já foi respondido, tem responsável ou saiu de Novo. A conversa continua em Responder. Mensagens com mais de 30 minutos não recebem a resposta, por exemplo quando o computador ficou desligado. Comentários começam desmarcados, porque o Instagram aceita uma só resposta por comentário.
+
 ## Orçamento
 
 O orçamento usa a mesma ficha do pedido, mas não reserva estoque, não entra em Compras nem no Financeiro. Ele vai pela conversa do cliente, com o mockup na mesma mensagem quando o canal é o WhatsApp. O CRM guarda o texto, o total e a imagem enviados, avisa se algo mudou depois e mostra há quantos dias o cliente não responde. "O cliente aprovou" transforma o orçamento em pedido aguardando sinal, com o mesmo número.
