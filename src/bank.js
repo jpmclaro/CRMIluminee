@@ -1,16 +1,28 @@
 import { MOVES, TODAY } from './finance.js';
 import { Refused } from './inbox.js';
-import { parseOfx } from './ofx.js';
+import { fold as plain, parseOfx } from './ofx.js';
 
 const cents = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const shift = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
 const gap = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
 const signed = (m) => (m.kind === 'entrada' ? m.amount : -m.amount);
-const plain = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 // O primeiro nome do cliente ou do fornecedor aparece no extrato.
 const named = (who, memo) => { const first = plain(who ?? '').split(/[^a-z0-9]+/).find((w) => w.length > 2); return !!first && plain(memo).split(/[^a-z0-9]+/).includes(first); };
-// Dinheiro que só muda de lugar: no Nubank, a aplicação e o resgate do RDB e das caixinhas.
-const OWN = /\brdb\b|caixinha|\baplicacao\b|\bresgate\b(?! de emprestimo)/;
+// Dinheiro que só muda de lugar: aplicação, resgate e as contas que rendem de cada banco. O rendimento é entrada.
+const OWN = /^(?!.*\brend(imento)?s?\b(?! facil)).*(\b(rdb|cdb|rdc|lci|lca|poupanca|aplic|aplicacao)\b|caixinha|cofrinho|porquinho|rende facil|invest facil|contamax|\bresgate\b(?! de emprestimo))/;
+// O arquivo lista todos os lançamentos dos dias que cobre. Por isso basta contar: o que passa do que já existe
+// com a mesma data e valor é novo, mesmo que o banco mude o identificador ou o texto de um arquivo para outro.
+function fresh(lines, known) {
+  const key = (l) => `${l.on}|${l.amount}`, groups = Map.groupBy(known, key), out = [];
+  for (const [k, group] of Map.groupBy(lines, key)) {
+    const old = [...(groups.get(k) ?? [])];
+    let rest = group;
+    for (const same of [(a, b) => a.memo === b.memo && a.fitid === b.fitid, (a, b) => a.memo === b.memo, (a, b) => a.fitid && a.fitid === b.fitid, () => true])
+      rest = rest.filter((l) => { const i = old.findIndex((o) => same(l, o)); if (i >= 0) old.splice(i, 1); return i < 0; });
+    out.push(...rest);
+  }
+  return out;
+}
 const TABLE = { pedido: 'payments', compra: 'purchases', lancamento: 'entries' };
 const DAYS = 5;
 
@@ -24,7 +36,7 @@ export function createBank(db, { orders, finance }) {
     const { rows: [account] } = await c.query('select opening_on, opening from bank_accounts');
     if (!account) return null;
     const { rows: statements } = await c.query('select id, account, starts_on, ends_on, balance, balance_on, created_at from bank_statements order by starts_on, ends_on');
-    const { rows: lines } = await c.query('select id, on_date, amount, memo, transfer from bank_lines where on_date > $1 order by on_date desc, key', [account.opening_on]);
+    const { rows: lines } = await c.query('select id, on_date, amount, memo, transfer from bank_lines where on_date > $1 order by on_date desc, seq', [account.opening_on]);
     const { rows: moves } = await c.query(`with m as (${MOVES}) select id, source, ref, kind, description, who, amount, on_date, bank_line, off_bank from m order by on_date desc, created_at desc`);
     const by = Map.groupBy(moves.filter((m) => m.bank_line), (m) => m.bank_line);
     for (const l of lines) l.moves = by.get(l.id) ?? [];
@@ -92,9 +104,11 @@ export function createBank(db, { orders, finance }) {
       const after = free.filter((m) => m.on_date > until), missing = free.filter((m) => m.on_date > account.opening_on && m.on_date <= until);
       const bank = upTo(until), told = statements.filter((t) => t.balance !== null).sort((a, b) => a.balance_on.localeCompare(b.balance_on)).at(-1);
       const diff = told && told.balance_on >= account.opening_on ? cents(told.balance - upTo(told.balance_on)) : 0;
+      // Há banco que começa o arquivo no primeiro lançamento. Se o saldo fecha, não falta nada.
+      if (told && !diff && gaps.length && told.balance_on >= gaps.at(-1).to) gaps.length = 0;
       const last = [...statements].sort((a, b) => a.created_at - b.created_at).at(-1);
       return { account, until, bank, balance: cents(bank + after.reduce((n, m) => n + signed(m), 0)), gaps, imported: statements.length, last: last && { from: last.starts_on, to: last.ends_on },
-        diff: diff && { amount: diff, told: told.balance, on: told.balance_on },
+        diff: !diff ? null : { amount: diff, told: told.balance, on: told.balance_on },
         pending: pending.map(({ moves, transfer, ...l }) => ({ ...l, choices: choices(l, free, due, bills) })),
         missing, after, checked: lines.filter((l) => l.transfer || l.moves.length), off: s.moves.filter((m) => m.off_bank && m.on_date > account.opening_on) };
     }),
@@ -106,32 +120,33 @@ export function createBank(db, { orders, finance }) {
       return { ok: true };
     }),
 
-    import: (user, bytes) => tx(user, async (c) => {
+    // said: o saldo que a pessoa confirmou, pedido só no primeiro arquivo, porque nem todo banco informa o certo.
+    import: (user, bytes, said) => tx(user, async (c) => {
       const f = parseOfx(bytes), { rows: [{ today }] } = await c.query(`select ${TODAY} as today`);
       if (f.starts > today) throw new Refused('O extrato é de uma data futura');
       const lines = f.lines.filter((l) => l.on <= today), lastLine = lines.map((l) => l.on).sort().at(-1);
       // O mês em andamento vem com a data final no futuro, e o dia de hoje ainda pode mudar.
       let ends = [f.ends, today].sort()[0];
       if (ends === today && lastLine !== today && f.starts < today) ends = shift(today, -1);
-      if (lastLine > ends) ends = lastLine;
       // Saldo de outro dia que não o fim do período não serve para conferir.
       const told = f.balance !== null && f.balanceOn && (gap(f.balanceOn, f.ends) <= 1 || (f.ends >= today && f.balanceOn >= ends));
-      const balance = told ? f.balance : null, balanceOn = told ? [f.balanceOn, ends].sort()[0] : null;
-      const { rows: [before] } = await c.query('select account from bank_statements limit 1');
-      if (before && before.account !== f.account) throw new Refused('Este extrato é de outra conta. O CRM acompanha uma conta só.');
       const { rows: [account] } = await c.query('select opening_on, opening from bank_accounts');
+      if (!account && said === undefined) return { confirm: { on: ends, balance: told ? f.balance : null } };
+      const balance = said !== undefined && !account ? said : told ? f.balance : null;
+      const balanceOn = balance === null ? null : !account ? ends : [f.balanceOn, ends].sort()[0];
+      const { rows: [before] } = await c.query("select account from bank_statements where account <> '' limit 1");
+      if (before && f.account && before.account !== f.account) throw new Refused('Este extrato é de outra conta. O CRM acompanha uma conta só.');
       const opening = shift(f.starts, -1), sum = (until) => lines.filter((l) => l.on <= until).reduce((n, l) => n + l.amount, 0);
-      if (!account) {
-        if (balance === null) throw new Refused('Este arquivo não traz o saldo do período. Informe o saldo em "Começar pelo saldo" e envie o arquivo de novo.');
-        await c.query('insert into bank_accounts (tenant_id, opening_on, opening) values ($1, $2, $3)', [user.tenantId, opening, cents(balance - sum(balanceOn))]);
-      } else if (opening < account.opening_on) {
+      if (!account) await c.query('insert into bank_accounts (tenant_id, opening_on, opening) values ($1, $2, $3)', [user.tenantId, opening, cents(balance - sum(balanceOn))]);
+      else if (opening < account.opening_on) {
         if (ends < account.opening_on) throw new Refused('Este extrato é antigo demais: falta o período entre ele e o que já está no CRM. Exporte um que chegue até lá.');
         await c.query('update bank_accounts set opening_on = $1, opening = $2', [opening, cents(account.opening - sum(account.opening_on))]);
       }
+      const { rows: known } = await c.query('select fitid, on_date as "on", amount, memo from bank_lines where on_date between $1 and $2', [f.starts, ends]);
       const { rows: [{ id }] } = await c.query('insert into bank_statements (tenant_id, account, starts_on, ends_on, balance, balance_on, user_id) values ($1, $2, $3, $4, $5, $6, $7) returning id',
         [user.tenantId, f.account, f.starts, ends, balance, balanceOn, user.id]);
-      const { rowCount: added } = await c.query(`insert into bank_lines (tenant_id, statement_id, key, on_date, amount, memo)
-        select $1, $2, x.key, x."on", x.amount, x.memo from jsonb_to_recordset($3) as x(key text, "on" date, amount numeric, memo text) on conflict (tenant_id, key) do nothing`, [user.tenantId, id, JSON.stringify(lines)]);
+      const { rowCount: added } = await c.query(`insert into bank_lines (tenant_id, statement_id, fitid, on_date, amount, memo)
+        select $1, $2, x.fitid, x."on", x.amount, x.memo from jsonb_to_recordset($3) as x(fitid text, "on" date, amount numeric, memo text)`, [user.tenantId, id, JSON.stringify(fresh(lines, known))]);
       return { added, matched: await match(c) };
     }),
 

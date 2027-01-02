@@ -7,7 +7,6 @@ import { createTenant } from '../src/auth.js';
 import { createInbox } from '../src/inbox.js';
 import { createAgent } from '../src/agent.js';
 import { createServer } from '../src/server.js';
-import { parseOfx } from '../src/ofx.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
 const name = `crm_conta_${process.pid}`;
@@ -18,7 +17,7 @@ const call = (who, method, path, payload, headers) => app.inject({ method, url: 
 const ok = async (...args) => { const r = await call(...args); assert.equal(r.statusCode, 200, r.body); return r.json(); };
 const refused = async (match, ...args) => { const r = await call(...args); assert.equal(r.statusCode, 409, r.body); assert.match(r.json().error, match); };
 const OCTET = { 'content-type': 'application/octet-stream' };
-const send = (file, who = 'dona') => ok(who, 'POST', '/conta/extrato', Buffer.from(file), OCTET);
+const send = (file, who = 'dona', saldo) => ok(who, 'POST', `/conta/extrato${saldo === undefined ? '' : `?saldo=${saldo}`}`, Buffer.from(file), OCTET);
 const rejects = (match, file) => refused(match, 'dona', 'POST', '/conta/extrato', Buffer.from(file), OCTET);
 const at = (who = 'dona') => ok(who, 'GET', '/conta');
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
@@ -56,29 +55,21 @@ before(async () => {
 });
 after(async () => { await app?.close(); await db?.close(); await root.query(`drop database ${name}`); await root.end(); });
 
-test('lê OFX com marca aberta, vírgula, acento antigo e FITID repetido, e não guarda o CPF do Pix', () => {
-  const old = Buffer.from('<OFX><BANKACCTFROM><BANKID>341\r\n<ACCTID>9\r\n</BANKACCTFROM><BANKTRANLIST><DTSTART>20261201\r\n<DTEND>20261231\r\n<STMTTRN><DTPOSTED>20261210120000\r\n<TRNAMT>-1.234,50\r\n<FITID>0\r\n<MEMO>PADARIA PÃO &amp; CIA\r\n</STMTTRN><STMTTRN><DTPOSTED>20261210\r\n<TRNAMT>-1.234,50\r\n<FITID>0\r\n<MEMO>PADARIA\r\n</STMTTRN></BANKTRANLIST></OFX>', 'latin1');
-  const f = parseOfx(old);
-  assert.deepEqual([f.account, f.starts, f.ends, f.balance, f.lines[0].amount, f.lines[0].memo], ['341/9', '2026-12-01', '2026-12-31', null, -1234.5, 'PADARIA PÃO & CIA']);
-  assert.notEqual(f.lines[0].key, f.lines[1].key);
-  assert.equal(parseOfx(Buffer.from(ofx('2026-12-01', '2026-12-31', 1, [['a', '2026-12-02', 1, pix('ANA SOUZA')]]))).lines[0].memo, 'Transferência recebida pelo Pix - ANA SOUZA');
-  assert.throws(() => parseOfx(Buffer.from('%PDF-1.7')), /não é um extrato OFX/);
-  assert.throws(() => parseOfx(Buffer.from('<OFX><CCACCTFROM><ACCTID>1</CCACCTFROM></OFX>')), /cartão/);
-});
-
 test('o primeiro extrato define o saldo, liga o que é certo e deixa o resto para ela', async () => {
   assert.equal((await at()).account, null);
-  await rejects(/Informe o saldo/, ofx(day(-10), day(-3), null, []));
+  assert.deepEqual(await send(ofx(day(-10), day(-3), null, [])), { confirm: { on: day(-3), balance: null } });
   const ana = await order('Ana Souza', 100), bia = await order('Bia Lima', 100);
   await put({ description: 'Luz', amount: 90, on: day(-6) });
   await put({ description: 'Internet', amount: 50, on: day(-4), paid: false, monthly: true });
   const file = ofx(day(-10), day(-3), 1000, [
     ['1', day(-8), 100, pix('BIA LIMA')], ['2', day(-6), -90, 'Pagamento de boleto - CEMIG'], ['3', day(-5), -30, 'Compra no débito - PADARIA'],
     ['4', day(-5), -200, 'Aplicação RDB'], ['5', day(-4), -50, 'Pagamento de boleto - VIVO'], ['6', day(-4), 40, pix('ANA SOUZA')]]);
-  assert.deepEqual(await send(file), { added: 6, matched: 1 });
+  assert.deepEqual(await send(file), { confirm: { on: day(-3), balance: 1000 } });
+  assert.equal((await at()).account, null); // nada entra antes de ela confirmar o saldo
+  assert.deepEqual(await send(file, 'dona', 1000), { added: 6, matched: 1 });
   assert.deepEqual(await send(file), { added: 0, matched: 0 }); // repetir não duplica
   let r = await at();
-  assert.deepEqual([r.account.opening_on, r.account.opening, r.until, r.bank, r.balance, r.diff, r.gaps.length], [day(-11), 1230, day(-3), 1000, 1000, 0, 0]);
+  assert.deepEqual([r.account.opening_on, r.account.opening, r.until, r.bank, r.balance, r.diff, r.gaps.length], [day(-11), 1230, day(-3), 1000, 1000, null, 0]);
   assert.equal(r.checked[0].moves[0].description, 'Luz');
   const best = (memo) => r.pending.find((l) => l.memo.includes(memo)).choices.find((c) => c.first);
   assert.equal(best('BIA').ref, bia);
@@ -138,8 +129,23 @@ test('depósito com taxa de maquininha liga ao pagamento e lança a taxa', async
   assert.deepEqual([c.fee, r.balance], [3, 1057 ]);
   await settle('Crédito em conta', { as: c.as, source: c.source, ref: c.ref });
   const after = await at();
-  assert.deepEqual([after.balance, after.pending.length, after.missing.length, after.diff], [1057, 0, 0, 0]);
+  assert.deepEqual([after.balance, after.pending.length, after.missing.length, after.diff], [1057, 0, 0, null]);
   assert.deepEqual(after.checked.find((x) => x.id === l.id).moves.map((m) => m.amount).sort(), [3, 60]);
+});
+
+test('repetir o período não duplica quando o banco muda o identificador e o texto, e acha a linha nova igual', async () => {
+  const n = async () => { const r = await at('outra'); return r.pending.length + r.checked.length; };
+  const a = [['1', day(-8), -10, 'PADARIA'], ['2', day(-8), -10, 'PADARIA'], ['3', day(-7), 50, 'PIX ANA']];
+  await send(ofx(day(-10), day(-7), 500, a), 'outra', 500);
+  assert.equal(await n(), 3);
+  assert.equal((await send(ofx(day(-8), day(-5), 480, [['1', day(-8), -10, 'PADARIA'], ['2', day(-8), -10, 'Padaria LTDA'], ['', day(-7), 50, 'PIX RECEBIDO ANA'], ['4', day(-7), 50, 'PIX BIA'], ['5', day(-6), -70, 'LUZ']]), 'outra')).added, 2);
+  const r = await at('outra');
+  assert.deepEqual([r.balance, r.diff, r.pending.map((l) => l.memo).sort()], [480, null, ['LUZ', 'PADARIA', 'PADARIA', 'PIX ANA', 'PIX BIA']]);
+  // arquivo que só começa no primeiro lançamento: o saldo fecha, então não falta período
+  await send(ofx(day(-3), day(-2), 470, [['6', day(-3), -10, 'GÁS']]), 'outra');
+  assert.deepEqual((await at('outra')).gaps, []);
+  for (let i = 0; i < 3; i++) await ok('outra', 'POST', '/conta/extrato/desfazer');
+  assert.equal((await at('outra')).account, null);
 });
 
 test('avisa período faltando e saldo que não fecha, recusa outra conta e aceita extrato mais antigo', async () => {
@@ -147,7 +153,7 @@ test('avisa período faltando e saldo que não fecha, recusa outra conta e aceit
   await rejects(/antigo demais/, ofx(day(-40), day(-30), 5, []));
   await send(ofx(day(-15), day(-9), null, [['0', day(-14), 30, 'Pix antigo']]));
   let r = await at();
-  assert.deepEqual([r.account.opening_on, r.account.opening, r.balance, r.diff], [day(-16), 1200, 1057, 0]);
+  assert.deepEqual([r.account.opening_on, r.account.opening, r.balance, r.diff], [day(-16), 1200, 1057, null]);
   await ok('dona', 'POST', '/conta/inicio', { on: day(-18), balance: 1190 });
   r = await at();
   assert.deepEqual([r.gaps, r.diff.amount], [[{ from: day(-17), to: day(-16) }], 10]);
@@ -164,6 +170,6 @@ test('conta corrente é fechada a outros perfis e empresas', async () => {
   const l = (await at()).checked[0];
   assert.equal((await at('outra')).account, null);
   await refused(/não encontrada/, 'outra', 'POST', `/conta/linhas/${l.id}/desfazer`);
-  await send(ofx(day(-10), day(-3), 7, [['1', day(-8), 100, 'mesmo FITID']]), 'outra'); // a chave é por empresa
+  await send(ofx(day(-10), day(-3), 7, [['1', day(-8), 100, 'mesma linha']]), 'outra', 7); // repetida é só dentro da empresa
   assert.equal((await at('outra')).balance, 7);
 });

@@ -26,25 +26,37 @@ export async function bankView() {
   };
   const act = (fn) => attempt(async (e) => { try { await fn(e); } finally { await reload(); } });
 
+  const upload = async (f, balance) => {
+    const o = await api(`/conta/extrato${balance === undefined ? '' : `?saldo=${balance}`}`, null, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: f });
+    if (!o.confirm) toast(!o.added ? 'Nada de novo neste extrato' : `${plural(o.added, 'linha nova', 'linhas novas')}. ${o.matched ? `${plural(o.matched, 'conferida', 'conferidas')} sem você precisar fazer nada.` : ''}`);
+    return o.confirm;
+  };
+  const ask = h('div', {});
+  // Só no primeiro arquivo: o saldo que o banco escreveu pode faltar ou ser de outro dia.
+  const askBalance = (f, { on, balance }) => {
+    let v = balance ?? undefined;
+    ask.replaceChildren(h('form', { className: 'quote note', onsubmit: act(() => upload(f, v)) },
+      field(balance === null ? `Qual era o saldo no fim de ${day(on)}?` : `O saldo no fim de ${day(on)} era este?`, number(v, (x) => { v = x; }, { min: -99999999, step: 0.01, required: true }), balance === null ? 'O arquivo não informa. Veja no aplicativo do banco.' : 'Veio do arquivo. Confira no aplicativo do banco e corrija se for outro.'),
+      h('button', { className: 'pri' }, 'Confirmar saldo')));
+  };
   const file = h('input', { type: 'file', hidden: true, onchange: () => {
     const f = file.files[0];
-    if (f) act(async () => {
-      const o = await api('/conta/extrato', null, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: f });
-      toast(!o.added ? 'Nada de novo neste extrato' : `${plural(o.added, 'linha nova', 'linhas novas')}. ${o.matched ? `${plural(o.matched, 'conferida', 'conferidas')} sem você precisar fazer nada.` : ''}`);
-    })();
+    file.value = '';
+    if (f) attempt(async () => { const confirm = await upload(f); if (confirm) askBalance(f, confirm); else await reload(); })();
   } });
   const send = h('button', { className: 'pri', onclick: () => file.click() }, 'Enviar extrato do banco');
-  const how = h('details', { open: !r.account }, h('summary', {}, 'Como pegar o extrato no Nubank'),
-    h('p', {}, '1. No aplicativo, abra Área da empresa, Conta PJ e Extrato.'), h('p', {}, '2. Escolha o período e toque em Exportar extrato.'),
-    h('p', {}, '3. O Nubank manda um e-mail. Salve o arquivo que termina em .ofx e envie aqui.'),
-    h('p', { className: 'mut' }, 'Em outro banco, procure a opção de exportar o extrato em OFX. Pode repetir um período: nada entra duas vezes.'));
+  const how = h('details', { open: !r.account }, h('summary', {}, 'Como pegar o extrato'),
+    h('p', {}, '1. No site ou aplicativo do banco, abra o extrato da conta e escolha o período.'), h('p', {}, '2. Procure Exportar ou Salvar e escolha OFX. Alguns bancos chamam de Money.'),
+    h('p', {}, '3. Envie aqui o arquivo que termina em .ofx.'),
+    h('p', { className: 'mut' }, 'No Nubank: Área da empresa, Conta PJ, Extrato, Exportar extrato. O arquivo chega por e-mail.'),
+    h('p', { className: 'mut' }, 'Pode repetir um período: nada entra duas vezes. Não achou OFX no site? Peça ao banco.'));
   const first = { on: r.account?.opening_on ?? '', balance: r.account?.opening };
   const startForm = h('form', { className: 'quote', onsubmit: act(async () => { await api('/conta/inicio', first); toast('Saldo inicial salvo'); }) },
     h('div', { className: 'pair' }, field('No fim do dia', h('input', { type: 'date', required: true, value: first.on, onchange: (e) => { first.on = e.target.value; } })),
       field('O saldo era', number(first.balance, (v) => { first.balance = v; }, { min: -99999999, step: 0.01, required: true }))), h('button', {}, 'Salvar saldo inicial'));
   const start = h('details', {}, h('summary', {}, r.account ? `Saldo inicial: ${brl(r.account.opening)} em ${day(r.account.opening_on)}` : 'Começar pelo saldo, sem extrato'),
     h('p', { className: 'mut' }, r.account ? 'Se o saldo do CRM não é o do aplicativo do banco, corrija aqui.' : 'O saldo de um dia já terminado, como aparece no banco.'), startForm);
-  if (!r.account) return frame('Conta corrente', h('main', { className: 'page' }, box(h('p', {}, 'O CRM lê o extrato, mostra o saldo e confere cada valor com os pedidos, as compras e os gastos.'), send, file, how, start)), { back: 'money' });
+  if (!r.account) return frame('Conta corrente', h('main', { className: 'page' }, box(h('p', {}, 'O CRM lê o extrato, mostra o saldo e confere cada valor com os pedidos, as compras e os gastos.'), send, file, ask, how, start)), { back: 'money' });
 
   const settle = (l, c) => act(async () => { await api(`/conta/linhas/${l.id}`, { as: c.as, ...(c.ref && { ref: c.ref }), ...(c.source && { source: c.source }) }); toast('Conferido'); });
   const pendingBox = (l) => {
@@ -65,7 +77,7 @@ export async function bankView() {
       h('p', { className: 'mut' }, r.imported ? `No banco, até ${day(r.until)}: ${brl(r.bank)}.${r.after.length ? ' Depois disso, conta o que o CRM registrou.' : ''}` : `Conta o que o CRM registrou desde ${day(r.until)}. Envie o extrato para conferir.`),
       ...r.gaps.map((g) => h('p', { className: 'warn' }, g.from === g.to ? `Falta o extrato de ${day(g.from)}.` : `Falta o extrato de ${day(g.from)} a ${day(g.to)}.`)),
       !r.gaps.length && !!r.diff && h('p', { className: 'warn' }, `O banco informou ${brl(r.diff.told)} em ${day(r.diff.on)}, e a conta do CRM difere em ${brl(Math.abs(r.diff.amount))}. Confira o saldo inicial abaixo.`),
-      send, file, how, start),
+      send, file, ask, how, start),
     r.imported > 0 && box(h('h2', {}, r.pending.length ? `O que foi? (${r.pending.length})` : 'Tudo conferido'),
       h('p', { className: 'mut' }, r.pending.length ? 'Está no banco e ainda não está no CRM. Um toque resolve cada uma.' : 'Cada linha do extrato está no CRM.'), ...more(r.pending, pendingBox)),
     r.missing.length > 0 && box(h('h2', {}, `Está no CRM, mas não no extrato (${r.missing.length})`), h('p', { className: 'mut' }, 'Se foi em dinheiro, no cartão ou por outra conta, marque. Se foi engano, estorne no Financeiro ou no pedido.'), ...more(r.missing, (m) => move(m, true, 'Não foi por esta conta'))),

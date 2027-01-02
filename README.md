@@ -71,13 +71,14 @@ Vendas do mês somam o total dos pedidos enviados no mês, com frete, separado e
 
 ### Conta corrente
 
-Em Financeiro, a conta corrente mostra o saldo e confere o extrato do banco com o que está no CRM. Acompanha uma conta por empresa. No Nubank, o arquivo sai em Área da empresa, Conta PJ, Extrato, Exportar extrato, e chega por e-mail; use o que termina em `.ofx`. Pode repetir um período: nada entra duas vezes.
+Em Financeiro, a conta corrente mostra o saldo e confere o extrato do banco com o que está no CRM. Acompanha uma conta por empresa, de qualquer banco que exporte OFX. Pode repetir um período: nada entra duas vezes.
 
-- O saldo é o do banco até o último dia do extrato, mais o que o CRM registrou depois. O primeiro arquivo define o saldo inicial; sem saldo no arquivo, ele é digitado.
+- O saldo é o do banco até o último dia do extrato, mais o que o CRM registrou depois. No primeiro arquivo, a pessoa confirma o saldo, porque nem todo banco informa o certo.
 - Uma linha se liga sozinha a um pagamento, compra ou lançamento quando há um único par de mesmo valor em até 5 dias, ou quando o nome aparece no extrato. As outras esperam um toque.
 - "Só mudou de lugar" é aplicação, resgate ou transferência entre contas da mesma pessoa: muda o saldo, mas não é gasto nem receita.
 - O que foi pago em dinheiro ou por outra conta é marcado e sai do saldo, mas continua no Financeiro.
-- O CPF e a conta de quem fez o Pix, que vêm no arquivo, não são guardados quando seguem o formato do Nubank.
+- CPF, agência e conta de quem fez o Pix, que alguns bancos põem no texto, são retirados antes de guardar.
+- As diferenças entre bancos ficam em `src/ofx.js`, e cada uma tem um exemplo em `test/ofx.test.js`. Linha repetida se reconhece pela contagem de data e valor, porque há banco que deixa o identificador vazio, repete ou muda.
 
 ## Senhas
 

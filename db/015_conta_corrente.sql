@@ -8,7 +8,7 @@ create table bank_accounts (
 create table bank_statements (
   id uuid not null default gen_random_uuid(),
   tenant_id uuid not null references bank_accounts(tenant_id) on delete cascade,
-  -- Banco e conta do arquivo, para não misturar duas contas.
+  -- Banco e conta do arquivo, para não misturar duas contas. Vazio: o arquivo não diz.
   account text not null,
   starts_on date not null,
   ends_on date not null,
@@ -24,15 +24,15 @@ create table bank_lines (
   id uuid not null default gen_random_uuid(),
   tenant_id uuid not null,
   statement_id uuid not null,
-  -- Identifica o lançamento no banco: importar o mesmo período de novo não duplica.
-  key text not null,
+  -- Identificador dado pelo banco. Ajuda a reconhecer a linha, mas há banco que o deixa vazio, repete ou muda.
+  fitid text not null,
   on_date date not null,
   amount numeric(14,2) not null check (amount <> 0),
   memo text not null,
   -- Só passou pela conta: aplicação, resgate ou transferência entre contas da mesma pessoa. Não entra no Financeiro.
   transfer boolean not null default false,
+  seq bigint generated always as identity,
   primary key (tenant_id, id),
-  unique (tenant_id, key),
   foreign key (tenant_id, statement_id) references bank_statements(tenant_id, id) on delete cascade
 );
 create index on bank_lines (tenant_id, on_date);

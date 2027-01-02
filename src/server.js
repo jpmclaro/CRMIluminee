@@ -254,9 +254,9 @@ export async function createServer({ db, inbox, agent, greeter, whatsapp, instag
     api.register(async (up) => {
       up.removeAllContentTypeParsers();
       up.addContentTypeParser('*', { parseAs: 'buffer' }, (req, raw, done) => done(null, raw));
-      up.post('/conta/extrato', { ...needs('financeiro'), bodyLimit: 5_000_000 }, (req) => {
+      up.post('/conta/extrato', { ...needs('financeiro'), bodyLimit: 5_000_000, schema: { querystring: { type: 'object', properties: { saldo: number(-99_999_999, 99_999_999) } } } }, (req) => {
         if (!req.body?.length) throw new Refused('Escolha o arquivo do extrato');
-        return bank.import(req.user, req.body);
+        return bank.import(req.user, req.body, req.query.saldo);
       });
     });
     post('/conta/extrato/desfazer', 'financeiro', null, (req) => bank.undoImport(req.user));
