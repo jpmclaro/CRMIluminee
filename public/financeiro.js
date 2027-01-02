@@ -1,4 +1,5 @@
 import { api, attempt, can, current, frame, go, h, toast, view } from './app.js';
+import { bankBox } from './conta.js';
 import { REGIME, box, brl, day, field, number, select, text, today } from './negocio.js';
 
 const KIND = { saida: ['Gasto da empresa', 'Aluguel, luz, transporte, ferramenta. Insumos entram em Compras.'], retirada: ['Casa ou retirada', 'Dinheiro que você tirou para si ou conta pessoal paga com o dinheiro da empresa.'], entrada: ['Outra entrada', 'Recebimento que não veio de um pedido.'] };
@@ -37,7 +38,7 @@ function yearBox(y) {
 
 export async function moneyView() {
   const asked = current;
-  const r = await api(`/financeiro${asked ? `?month=${asked}` : ''}`);
+  const [r, account] = await Promise.all([api(`/financeiro${asked ? `?month=${asked}` : ''}`), api('/conta')]);
   if (view !== 'money' || current !== asked) return;
   const reload = async () => { if (view === 'money' && current === asked) await moneyView(); };
   const act = (fn) => attempt(async () => { try { await fn(); } finally { await reload(); } });
@@ -63,7 +64,7 @@ export async function moneyView() {
       line('Recebido', brl(r.received)), line(`Gasto da empresa${r.purchases ? `, com ${brl(r.purchases)} em compras` : ''}`, `- ${brl(r.spent)}`),
       r.drawn > 0 && line('Foi para a casa', `- ${brl(r.drawn)}`), r.drawn > 0 && line('Ficou na empresa', brl(r.stayed), { strong: true, className: r.stayed < 0 ? 'warn' : '' }),
       r.drawn > 0 && r.stayed < 0 && h('p', { className: 'warn' }, 'Saiu para a casa mais do que sobrou no mês.')),
-    salesBox(r), yearBox(r.year),
+    bankBox(account), salesBox(r), yearBox(r.year),
     box(h('h2', {}, `Falta receber: ${brl(receive)}`), ...r.orders.map((o) => h('div', { className: 'line' }, can('pedidos') ? h('button', { className: 'link', onclick: () => go('order', o.id) }, `${o.customer} · nº ${o.number}`) : h('span', {}, o.customer), h('span', {}, brl(o.amount)))), ...r.incoming.map(bill),
       !receive && h('p', { className: 'mut' }, 'Nada a receber dos pedidos confirmados.')),
     box(h('h2', {}, `Falta pagar: ${brl(owed)}`), ...r.bills.map(bill), !owed && h('p', { className: 'mut' }, 'Nenhuma conta em aberto.')),

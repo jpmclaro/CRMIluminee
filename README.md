@@ -69,6 +69,16 @@ Mostra quanto sobrou no mês: o que foi recebido menos os gastos da empresa. O q
 
 Vendas do mês somam o total dos pedidos enviados no mês, com frete, separado entre pessoa física e empresa. É uma estimativa: sem nota fiscal no CRM, o envio faz o papel da data da nota. Em Conta, a dona diz se é pessoa física, MEI, Simples ou outro regime, o mês de abertura e o que vendeu fora dos pedidos, e o Financeiro mostra quanto falta para o limite do ano. O Simples conta a venda desde janeiro de 2027. Para MEI e pessoa física não achamos regra clara, e a conta usa o maior valor entre vendido e recebido. Os limites ficam em `src/revenue.js`.
 
+### Conta corrente
+
+Em Financeiro, a conta corrente mostra o saldo e confere o extrato do banco com o que está no CRM. Acompanha uma conta por empresa. No Nubank, o arquivo sai em Área da empresa, Conta PJ, Extrato, Exportar extrato, e chega por e-mail; use o que termina em `.ofx`. Pode repetir um período: nada entra duas vezes.
+
+- O saldo é o do banco até o último dia do extrato, mais o que o CRM registrou depois. O primeiro arquivo define o saldo inicial; sem saldo no arquivo, ele é digitado.
+- Uma linha se liga sozinha a um pagamento, compra ou lançamento quando há um único par de mesmo valor em até 5 dias, ou quando o nome aparece no extrato. As outras esperam um toque.
+- "Só mudou de lugar" é aplicação, resgate ou transferência entre contas da mesma pessoa: muda o saldo, mas não é gasto nem receita.
+- O que foi pago em dinheiro ou por outra conta é marcado e sai do saldo, mas continua no Financeiro.
+- O CPF e a conta de quem fez o Pix, que vêm no arquivo, não são guardados quando seguem o formato do Nubank.
+
 ## Senhas
 
 Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run --rm app npm run redefinir-senha -- email@exemplo.com`

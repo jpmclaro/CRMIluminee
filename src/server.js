@@ -10,6 +10,7 @@ import { createTeam } from './team.js';
 import { searchNcm } from './ncm.js';
 import { REGIMES } from './revenue.js';
 import { createStock } from './stock.js';
+import { createBank } from './bank.js';
 import { createFinance } from './finance.js';
 import { createOrders } from './orders.js';
 import { ALL, AVAILABLE, can, moves, permissions } from './roles.js';
@@ -89,7 +90,7 @@ export async function createServer({ db, inbox, agent, greeter, whatsapp, instag
     return { ok: true };
   });
 
-  const team = createTeam(db), stock = createStock(db), orders = createOrders(db), finance = createFinance(db);
+  const team = createTeam(db), stock = createStock(db), orders = createOrders(db), finance = createFinance(db), bank = createBank(db, { orders, finance });
   // Foto e documento saem do mesmo jeito, venham da conversa ou do pedido.
   const sendMedia = (req, reply, m) => {
     const inline = !m.file.endsWith('.bin');
@@ -247,6 +248,22 @@ export async function createServer({ db, inbox, agent, greeter, whatsapp, instag
     post('/financeiro/:id/pagar', 'financeiro', null, (req) => finance.pay(req.user, req.params.id));
     post('/financeiro/:id/estornar', 'financeiro', null, (req) => finance.undo(req.user, req.params.id));
     post('/financeiro/compras/:id/pagar', 'financeiro', null, (req) => finance.payPurchase(req.user, req.params.id));
+
+    read('/conta', ['financeiro'], (req) => bank.get(req.user));
+    post('/conta/inicio', 'financeiro', body({ on: { type: 'string', format: 'date' }, balance: number(-99_999_999, 99_999_999) }), (req) => bank.start(req.user, req.body));
+    api.register(async (up) => {
+      up.removeAllContentTypeParsers();
+      up.addContentTypeParser('*', { parseAs: 'buffer' }, (req, raw, done) => done(null, raw));
+      up.post('/conta/extrato', { ...needs('financeiro'), bodyLimit: 5_000_000 }, (req) => {
+        if (!req.body?.length) throw new Refused('Escolha o arquivo do extrato');
+        return bank.import(req.user, req.body);
+      });
+    });
+    post('/conta/extrato/desfazer', 'financeiro', null, (req) => bank.undoImport(req.user));
+    const source = { type: 'string', enum: ['pedido', 'compra', 'lancamento'] };
+    post('/conta/linhas/:id', 'financeiro', body({ as: { type: 'string', enum: ['saida', 'retirada', 'entrada', 'conta', 'movimento', 'pedido', 'pagar'] }, source, ref: uuid }, ['as']), (req) => bank.settle(req.user, req.params.id, req.body));
+    post('/conta/linhas/:id/desfazer', 'financeiro', null, (req) => bank.unsettle(req.user, req.params.id));
+    post('/conta/fora', 'financeiro', body({ source, ref: uuid, off: flag }), (req) => bank.setOff(req.user, req.body));
 
     read('/empresa', ['empresa'], (req) => orders.settings(req.user));
     post('/empresa', 'empresa', body({ mode: { type: 'string', enum: ['producao', 'revenda'] }, deposit: flag }), (req) => orders.setSettings(req.user, req.body));
