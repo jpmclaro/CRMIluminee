@@ -33,6 +33,22 @@ export function createOrders(db) {
     if (!o) throw new Refused('Pedido não encontrado');
     return o;
   };
+  // on e line vêm do extrato: o dia em que o dinheiro caiu e a linha que o confirma.
+  const receive = async (c, user, id, amount, { on = null, line = null } = {}) => {
+    const o = await locked(c, id);
+    if (o.stage === 'cancelado') throw new Refused('Este pedido foi cancelado');
+    if (o.stage === 'orcamento') throw new Refused('Marque antes que o cliente aprovou o orçamento');
+    if (cents(o.paid + amount) > o.total) throw new Refused('O valor é maior do que falta receber');
+    await c.query(`insert into payments (tenant_id, order_id, amount, user_id, created_at, bank_line, from_bank)
+      values ($1, $2, $3, $4, coalesce(($5::date + time '12:00') at time zone 'America/Sao_Paulo', now()), $6, $6::uuid is not null)`, [user.tenantId, id, amount, user.id, on, line]);
+    await log(c, user, id, { acao: 'recebeu', valor: amount });
+  };
+  const giveBack = async (c, user, id, payment) => {
+    await locked(c, id);
+    const { rows: [p] } = await c.query('update payments set voided_at = now() where id = $1 and order_id = $2 and voided_at is null returning amount', [payment, id]);
+    if (!p) throw new Refused('Pagamento não encontrado');
+    await log(c, user, id, { acao: 'estornou', valor: p.amount });
+  };
   const hide = (user, o) => {
     if (can(user.role, 'valores')) return o;
     const { total, paid: _, freight, discount, document, ...rest } = o;
@@ -216,22 +232,9 @@ export function createOrders(db) {
       return { ok: true, paid: o.paid };
     }),
 
-    pay: (user, id, amount) => tx(user, async (c) => {
-      const o = await locked(c, id);
-      if (o.stage === 'cancelado') throw new Refused('Este pedido foi cancelado');
-      if (o.stage === 'orcamento') throw new Refused('Marque antes que o cliente aprovou o orçamento');
-      if (cents(o.paid + amount) > o.total) throw new Refused('O valor é maior do que falta receber');
-      await c.query('insert into payments (tenant_id, order_id, amount, user_id) values ($1, $2, $3, $4)', [user.tenantId, id, amount, user.id]);
-      await log(c, user, id, { acao: 'recebeu', valor: amount });
-      return { ok: true };
-    }),
-    unpay: (user, id, payment) => tx(user, async (c) => {
-      await locked(c, id);
-      const { rows: [p] } = await c.query('update payments set voided_at = now() where id = $1 and order_id = $2 and voided_at is null returning amount', [payment, id]);
-      if (!p) throw new Refused('Pagamento não encontrado');
-      await log(c, user, id, { acao: 'estornou', valor: p.amount });
-      return { ok: true };
-    }),
+    receive, giveBack,
+    pay: (user, id, amount) => tx(user, async (c) => { await receive(c, user, id, amount); return { ok: true }; }),
+    unpay: (user, id, payment) => tx(user, async (c) => { await giveBack(c, user, id, payment); return { ok: true }; }),
 
     setImage: (user, id, message) => tx(user, async (c) => {
       const o = await locked(c, id);

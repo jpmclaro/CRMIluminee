@@ -1,5 +1,6 @@
 import { brl, buyingForm, canMove, companyBox, itemView, moveOrder, orderCard, orderForm, orderView, pricesView, quoteLine, shoppingView, stockView } from './negocio.js';
 import { moneyView } from './financeiro.js';
+import { bankView } from './conta.js';
 
 const root = document.getElementById('app');
 const STATUS = { novo: 'Novo', em_conversa: 'Em conversa', orcamento: 'Orçamento', fechado: 'Fechado', perdido: 'Perdido' };
@@ -58,7 +59,7 @@ const can = (p) => !!me?.permissions.includes(p);
 // Cada tela e a permissão que ela pede. Quem manda é o servidor: aqui só se esconde o que não abre.
 const VIEWS = { inbox: ['Conversas', 'conversas'], kanban: ['Kanban', 'pedidos'], shopping: ['Compras', 'estoque'], stock: ['Estoque', 'estoque'], prices: ['Preços', 'empresa'], money: ['Financeiro', 'financeiro'], clients: ['Clientes', 'conversas'], agent: ['Assistente', 'assistente'], channels: ['Canais', 'canais'], team: ['Equipe', 'equipe'] };
 // Telas abertas a partir de outra: [de onde, permissão, desenho].
-const INNER = { open: ['inbox', 'conversas'], order: ['kanban', 'pedidos', orderView], neworder: ['kanban', 'pedidos-editar', orderForm], newquote: ['kanban', 'pedidos-editar', orderForm], editorder: ['kanban', 'pedidos-editar', orderForm], item: ['stock', 'estoque', itemView], buying: ['shopping', 'estoque', buyingForm] };
+const INNER = { open: ['inbox', 'conversas'], order: ['kanban', 'pedidos', orderView], neworder: ['kanban', 'pedidos-editar', orderForm], newquote: ['kanban', 'pedidos-editar', orderForm], editorder: ['kanban', 'pedidos-editar', orderForm], item: ['stock', 'estoque', itemView], buying: ['shopping', 'estoque', buyingForm], bank: ['money', 'financeiro', bankView] };
 // No celular cabem três na barra; o resto fica em Mais.
 const onPhone = () => ['inbox', 'kanban', 'agent', 'shopping', 'stock', 'money'].filter(allowed).slice(0, 3);
 const allowed = (v) => (INNER[v] ? can(INNER[v][1]) : VIEWS[v] ? can(VIEWS[v][1]) : ['account', 'more'].includes(v));
