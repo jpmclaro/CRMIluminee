@@ -151,9 +151,9 @@ export function createOrders(db) {
       if (!customer) throw new Refused('Diga o nome do cliente');
       await c.query('select pg_advisory_xact_lock(hashtextextended($1, 3))', [user.tenantId]);
       const { rows: [o] } = await c.query(
-        `insert into orders (tenant_id, number, lead_id, customer, event_on, ship_by, address, notes, freight, discount, total, stage)
-         values ($1, (select coalesce(max(number), 0) + 1 from orders), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id, number`,
-        [user.tenantId, d.lead || null, customer, ...fields(d), totalOf(d), d.quote ? 'orcamento' : 'sinal']);
+        `insert into orders (tenant_id, number, lead_id, customer, event_on, ship_by, address, notes, freight, discount, total, stage, company)
+         values ($1, (select coalesce(max(number), 0) + 1 from orders), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id, number`,
+        [user.tenantId, d.lead || null, customer, ...fields(d), totalOf(d), d.quote ? 'orcamento' : 'sinal', d.company ?? null]);
       await setLines(c, user, o.id, d);
       await log(c, user, o.id, { acao: d.quote ? 'orcou' : 'criou' });
       if (d.lead) await setLead(c, user, d.lead, d.quote ? 'orcamento' : 'fechado');
@@ -257,6 +257,15 @@ export function createOrders(db) {
       return { ok: true };
     }),
 
+    // Vale em qualquer etapa: muitas vezes só se sabe que é empresa quando ela pede a nota.
+    setCompany: (user, id, company) => tx(user, async (c) => {
+      const o = await locked(c, id);
+      if (o.company === company) return { ok: true };
+      await c.query('update orders set company = $2 where id = $1', [id, company]);
+      await log(c, user, id, { acao: 'comprador', empresa: company });
+      return { ok: true };
+    }),
+
     // A produção vê a imagem do pedido sem ter acesso à conversa.
     image: (user, id) => tx(user, async (c) => {
       const { rows: [m] } = await c.query('select m.media from orders o join messages m on m.tenant_id = o.tenant_id and m.id = o.image_id where o.id = $1', [id]);
@@ -269,6 +278,12 @@ export function createOrders(db) {
     setPricing: (user, d) => tx(user, async (c) => {
       if (d.fee + d.profit > 90) throw new Refused('Taxas e lucro, somados, podem ir até 90% do preço');
       await c.query('update tenants set settings = settings || $2 where id = $1', [user.tenantId, { pricing: d }]);
+      return { ok: true };
+    }),
+    setTax: (user, d) => tx(user, async (c) => {
+      const tax = { regime: d.regime, opened: d.opened ?? null, outside: d.outside, year: d.year };
+      await c.query('update tenants set settings = settings || $2 where id = $1', [user.tenantId, { tax }]);
+      await c.query("insert into events (tenant_id, user_id, kind, detail) values ($1, $2, 'empresa', $3)", [user.tenantId, user.id, { tax }]);
       return { ok: true };
     }),
     setSettings: (user, d) => tx(user, async (c) => {

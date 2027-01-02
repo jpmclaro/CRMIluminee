@@ -7,6 +7,7 @@ import { changePassword, login, logout, userFor } from './auth.js';
 import { Refused } from './inbox.js';
 import { MAX } from './media.js';
 import { createTeam } from './team.js';
+import { REGIMES } from './revenue.js';
 import { createStock } from './stock.js';
 import { createFinance } from './finance.js';
 import { createOrders } from './orders.js';
@@ -208,8 +209,9 @@ export async function createServer({ db, inbox, agent, greeter, whatsapp, instag
     read('/pedidos', ['pedidos'], (req) => orders.board(req.user));
     read('/pedidos/:id', ['pedidos'], (req) => orders.get(req.user, req.params.id));
     read('/pedidos/:id/imagem', ['pedidos'], async (req, reply) => sendMedia(req, reply, await orders.image(req.user, req.params.id)));
-    post('/pedidos', 'pedidos-editar', body({ lead: uuid, quote: flag, ...orderFields }, ['lines', 'extras']), (req) => orders.create(req.user, req.body));
+    post('/pedidos', 'pedidos-editar', body({ lead: uuid, quote: flag, company: flag, ...orderFields }, ['lines', 'extras']), (req) => orders.create(req.user, req.body));
     post('/pedidos/:id', 'pedidos-editar', body(orderFields, ['lines', 'extras']), (req) => orders.update(req.user, req.params.id, req.body));
+    post('/pedidos/:id/comprador', ['pedidos-editar', 'financeiro'], body({ company: flag }), (req) => orders.setCompany(req.user, req.params.id, req.body.company));
     const sendQuote = async (user, id, { text, until }, upload) => {
       const to = await orders.quoteTarget(user, id);
       if (upload && to.kind !== 'whatsapp') throw new Refused('Por enquanto, imagens só vão pelo WhatsApp');
@@ -245,6 +247,7 @@ export async function createServer({ db, inbox, agent, greeter, whatsapp, instag
 
     read('/empresa', ['empresa'], (req) => orders.settings(req.user));
     post('/empresa', 'empresa', body({ mode: { type: 'string', enum: ['producao', 'revenda'] }, deposit: flag }), (req) => orders.setSettings(req.user, req.body));
+    post('/empresa/faturamento', 'empresa', body({ regime: { type: 'string', enum: REGIMES }, opened: { type: 'string', pattern: '^20\\d\\d-(0[1-9]|1[0-2])$' }, outside: number(0, 99_999_999), year: { type: 'integer', minimum: 2020, maximum: 2099 } }, ['regime', 'outside', 'year']), (req) => orders.setTax(req.user, req.body));
     post('/empresa/precos', 'empresa', body({ earn: money, fixed: money, hours: number(1, 168), fee: number(0, 90), profit: number(0, 90) }), (req) => orders.setPricing(req.user, req.body));
     api.post('/agente', {
       ...needs('assistente'),

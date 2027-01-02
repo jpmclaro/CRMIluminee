@@ -1,4 +1,5 @@
 import { Refused } from './inbox.js';
+import { yearly } from './revenue.js';
 
 // O mês vira à meia-noite de Brasília, não à do servidor.
 const ZONE = "'America/Sao_Paulo'";
@@ -36,9 +37,22 @@ export function createFinance(db) {
       const { rows: bills } = await c.query(`select e.id, 'lancamento' as source, e.kind, e.description, e.amount, e.due_on, e.monthly, e.due_on < ${TODAY} as late from entries e where e.voided_at is null and e.paid_on is null
         union all select p.id, 'compra', 'saida', 'Compra' || case when p.supplier = '' then '' else ', ' || p.supplier end, p.total, p.due_on, false, coalesce(p.due_on < ${TODAY}, false)
         from purchases p where p.status <> 'cancelada' and p.paid_on is null and p.total > 0 order by due_on nulls last, description`);
+      // Venda: o total do pedido, com frete, no mês em que foi enviado. Sem nota fiscal no CRM, o envio é a data mais próxima dela.
+      const SENT = `(o.sent_at at time zone ${ZONE})::date`;
+      const { rows: sales } = await c.query(`select o.id, o.number, o.customer, o.company, o.total as amount, ${SENT} as on_date from orders o
+        where o.stage = 'enviado' and o.total > 0 and ${SENT} >= $1::date and ${SENT} < $1::date + interval '1 month' order by o.sent_at desc`, [start]);
+      const { rows: [y] } = await c.query(`select
+        (select coalesce(sum(o.total), 0) from orders o where o.stage = 'enviado' and date_trunc('year', ${SENT}) = date_trunc('year', $1::date)) as sold,
+        (select coalesce(sum(p.amount), 0) from payments p where p.voided_at is null and date_trunc('year', (p.created_at at time zone ${ZONE})::date) = date_trunc('year', $1::date)) as received,
+        (select coalesce(sum(e.amount), 0) from entries e where e.kind = 'entrada' and e.voided_at is null and date_trunc('year', e.paid_on) = date_trunc('year', $1::date)) as others,
+        (select coalesce(sum(p.amount), 0) from payments p join orders o on o.tenant_id = p.tenant_id and o.id = p.order_id where p.voided_at is null and o.stage not in ('enviado','cancelado')) as ahead,
+        (select settings->'tax' from tenants where id = $2) as tax`, [start, user.tenantId]);
+      const of = (company) => cents(sales.filter((s) => company === undefined || s.company === company).reduce((n, s) => n + s.amount, 0));
       const sum = (kind, source) => cents(list.filter((m) => m.kind === kind && (!source || m.source === source)).reduce((n, m) => n + m.amount, 0));
       const received = sum('entrada'), spent = sum('saida'), drawn = sum('retirada');
       return { month: start.slice(0, 7), received, spent, left: cents(received - spent), drawn, stayed: cents(received - spent - drawn), purchases: sum('saida', 'compra'), list, orders,
+        sales: { total: of(), person: of(false), company: of(true), unknown: of(null), ahead: y.ahead, list: sales },
+        year: { ...yearly(y.tax, Number(start.slice(0, 4)), y), others: y.others },
         incoming: bills.filter((b) => b.kind === 'entrada'), bills: bills.filter((b) => b.kind !== 'entrada') };
     }),
 
