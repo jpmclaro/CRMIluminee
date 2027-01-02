@@ -33,7 +33,7 @@ const orderFields = {
   lines: list(body({ item: uuid, description: str(300), options: list(uuid, 20), custom: list(body({ grp: str(40, 1), name: str(80, 1), parts }), 20), qty, price: money, minutes: number(0, 100_000) }, ['qty', 'price']), 50, 1),
 };
 
-export async function createServer({ db, inbox, agent, whatsapp, instagram, media, meta = {}, secureUrl, secure = false, logger = false }) {
+export async function createServer({ db, inbox, agent, greeter, whatsapp, instagram, media, meta = {}, secureUrl, secure = false, logger = false }) {
   const app = Fastify({ logger, bodyLimit: 200_000 });
   await app.register(cookie);
   await app.register(fstatic, { root: fileURLToPath(new URL('../public', import.meta.url)) });
@@ -163,6 +163,14 @@ export async function createServer({ db, inbox, agent, whatsapp, instagram, medi
       const { rows } = await c.query("select id, kind, name, known_at, (select count(*)::int from known_contacts k where k.channel_id = channels.id) as known from channels where kind in ('whatsapp_qr', 'instagram')");
       return rows.map((r) => (r.kind === 'instagram' ? { ...r, ...instagram.status(r.id) } : { ...r, ...whatsapp.status(r.id) }));
     }));
+    if (greeter) {
+      const time = { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' };
+      api.get('/canais/primeira-resposta', needs('canais'), (req) => greeter.get(req.user));
+      api.post('/canais/primeira-resposta', { ...needs('canais'), schema: { body: body({ on: flag, text: str(1000), delay: { type: 'integer', minimum: 0, maximum: 15 },
+        kinds: { type: 'array', maxItems: 3, uniqueItems: true, items: { type: 'string', enum: ['whatsapp', 'direct', 'comentario'] } },
+        when: { type: 'string', enum: ['sempre', 'fora'] }, from: time, to: time, days: { type: 'array', maxItems: 7, uniqueItems: true, items: { type: 'integer', minimum: 0, maximum: 6 } } }) } },
+      (req) => greeter.set(req.user, req.body));
+    }
     api.post('/canais/whatsapp', needs('canais'), async (req) => {
       const t = req.user.tenantId;
       const id = await db.tenant(t, async (c) => {

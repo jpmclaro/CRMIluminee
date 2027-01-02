@@ -18,7 +18,7 @@ const SELECT = `
     l.id as lead_id, l.is_lead, l.name, l.status, l.origin, l.origin_ref, l.owner_id, (select name from users u where u.tenant_id = l.tenant_id and u.id = l.owner_id) as owner, ch.kind as channel_kind, ch.external_id as channel_external_id,
     exists (select 1 from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id
       and m.direction = 'saida' and m.status <> 'falhou') as already_replied,
-    (select coalesce(nullif(body, ''), '[' || (media->>'kind') || ']') from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id order by seq desc limit 1) as preview
+    (select coalesce(nullif(body, ''), '[' || (media->>'kind') || ']') from messages m where m.tenant_id = c.tenant_id and m.conversation_id = c.id and m.author <> 'automatica' order by seq desc limit 1) as preview
   from conversations c
   join leads l on l.tenant_id = c.tenant_id and l.id = c.lead_id
   join channels ch on ch.tenant_id = c.tenant_id and ch.id = c.channel_id`;
@@ -141,12 +141,14 @@ export function createInbox(db, adapters) {
 
     async reply(tenantId, id, text, author = 'usuaria', media = null, userId = null) {
       text = text?.trim() ?? '';
+      const auto = author === 'automatica';
       if (!text && !media) throw new Refused('Escreva a mensagem');
       const { conv, msg } = await db.tenant(tenantId, async (c) => {
         // A trava impede duas respostas simultâneas ao mesmo comentário.
         await c.query('select 1 from conversations where id = $1 for update', [id]);
         const conv = await one(c, id);
         if (!conv.is_lead) throw new Refused('Marque o contato como lead para responder pelo CRM');
+        if (auto && (await c.query("select 1 from messages where conversation_id = $1 and direction = 'saida' limit 1", [id])).rowCount) throw new Refused('A conversa já foi respondida');
         if (!conv.window.open) throw new Refused(conv.window.reason);
         if (conv.kind !== 'whatsapp' && Buffer.byteLength(text) > 1000)
           throw new Refused('O Instagram aceita no máximo cerca de 1.000 letras por mensagem. Encurte o texto.');
@@ -164,10 +166,15 @@ export function createInbox(db, adapters) {
       } catch (e) { error = e; }
       await db.tenant(tenantId, async (c) => {
         // A cópia que o canal devolve pode chegar antes desta confirmação.
-        if (sent?.externalId) await c.query('delete from messages where conversation_id = $1 and external_id = $2 and id <> $3', [id, sent.externalId, msg.id]);
+        const copy = sent?.externalId && (await c.query('delete from messages where conversation_id = $1 and external_id = $2 and id <> $3', [id, sent.externalId, msg.id])).rowCount;
+        // O cliente continua esperando: a mensagem automática não tira a conversa de Responder.
+        if (auto && copy) {
+          await c.query("update conversations set last_direction = 'entrada' where id = $1", [id]);
+          await c.query("update leads set status = 'novo' where id = $1 and status = 'em_conversa'", [conv.lead_id]);
+        }
         await c.query('update messages set status = $2, external_id = $3, error = $4 where id = $1',
           [msg.id, error ? 'falhou' : 'enviada', sent?.externalId ?? null, error?.message ?? null]);
-        if (error) return;
+        if (error || auto) return;
         await c.query("update conversations set last_direction = 'saida', last_message_at = now() where id = $1", [id]);
         await c.query("update leads set status = 'em_conversa' where id = $1 and status = 'novo'", [conv.lead_id]);
         // Quem responde primeiro fica responsável, até alguém mudar.

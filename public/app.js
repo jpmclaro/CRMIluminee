@@ -221,7 +221,7 @@ function mediaNode(m) {
 }
 function bubble(m) {
   const el = h('div', { className: `msg ${m.direction === 'saida' ? 'mine' : ''}` }, m.media && mediaNode(m), m.body,
-    h('small', {}, `${m.user ? `${m.author === 'agente' ? 'Assistente, aprovado por ' : ''}${m.user} · ` : ''}${when(m.created_at)}${m.status === 'falhou' ? ' · não enviada' : m.status === 'enviando' ? ' · enviando' : ''}`));
+    h('small', {}, `${m.author === 'automatica' ? 'Resposta automática · ' : ''}${m.user ? `${m.author === 'agente' ? 'Assistente, aprovado por ' : ''}${m.user} · ` : ''}${when(m.created_at)}${m.status === 'falhou' ? ' · não enviada' : m.status === 'enviando' ? ' · enviando' : ''}`));
   el.dataset.key = JSON.stringify(m);
   return el;
 }
@@ -308,7 +308,7 @@ async function draw() {
       state === 'desconectado'
         ? h('button', { className: 'pri', onclick: attempt(async () => { await api('/canais/whatsapp', {}); await draw(); }) }, 'Conectar WhatsApp')
         : h('p', {}, h('button', { onclick: attempt(async () => { if (state === 'conectado' && !confirm('Desconectar o WhatsApp do CRM?')) return; await api(`/canais/${ch.id}/desconectar`, {}); await draw(); }) }, state === 'conectado' ? 'Desconectar' : 'Cancelar')),
-      h('h2', {}, 'Instagram'), h('p', { className: ig?.error ? 'warn' : '' }, ig ? ig.error ?? `Conectado: @${ig.name}` : 'Ainda não conectado. A primeira conexão é feita na instalação.')));
+      h('h2', {}, 'Instagram'), h('p', { className: ig?.error ? 'warn' : '' }, ig ? ig.error ?? `Conectado: @${ig.name}` : 'Ainda não conectado. A primeira conexão é feita na instalação.'), greetingBox()));
   } else if (view === 'agent') agentView();
   else if (view === 'kanban') await kanbanView();
   else if (view === 'shopping') await shoppingView();
@@ -321,6 +321,30 @@ async function draw() {
   else if (view === 'more') frame('Mais', h('main', {}, ...Object.keys(VIEWS).filter((v) => allowed(v) && !onPhone().includes(v)).map((v) => h('button', { className: 'item', onclick: () => go(v) }, VIEWS[v][0])),
     h('button', { className: 'item', onclick: () => go('account') }, 'Conta')));
   else if (view === 'account') accountView();
+}
+
+// A dona escreve a mensagem: nada aqui passa pelo assistente.
+function greetingBox() {
+  const el = h('section', {});
+  api('/canais/primeira-resposta').then((g) => {
+    const check = (label, checked, set) => h('label', { className: 'check' }, h('input', { type: 'checkbox', checked, onchange: (e) => { set(e.target.checked); sync(); } }), label);
+    const has = (list, x) => (on) => { g[list] = on ? [...g[list], x] : g[list].filter((y) => y !== x); };
+    const input = (label, key, props) => h('label', { className: 'field' }, label, h('input', { ...props, value: g[key], onchange: (e) => { g[key] = props.type === 'number' ? Number(e.target.value) : e.target.value; } }));
+    const hours = h('div', { className: 'quote' }, h('div', { className: 'pair' }, input('Atendo a partir de', 'from', { type: 'time', required: true }), input('Atendo até', 'to', { type: 'time', required: true })),
+      h('div', { className: 'actions' }, ...['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((d, i) => check(d, g.days.includes(i), has('days', i)))));
+    const note = h('p', { className: 'warn' }, 'O Instagram aceita uma só resposta por comentário. A automática ocupa essa vez, e a conversa só continua se a pessoa responder no direct.');
+    const sync = () => { hours.hidden = g.when !== 'fora'; note.hidden = !g.kinds.includes('comentario'); };
+    const save = attempt(async () => { await api('/canais/primeira-resposta', { on: g.on, text: g.text, delay: g.delay, kinds: g.kinds, when: g.when, from: g.from, to: g.to, days: g.days }); toast(g.on ? 'Salvo. A resposta automática está ligada.' : 'Salvo. A resposta automática está desligada.'); });
+    el.replaceChildren(h('h2', {}, 'Primeira resposta automática'), h('p', {}, 'Vai uma só vez, para quem escreve pela primeira vez e ainda não foi respondido. A conversa continua em Responder.'),
+      h('form', { className: 'quote', onsubmit: save }, check('Responder automaticamente', g.on, (v) => { g.on = v; }),
+        h('label', { className: 'field' }, 'Mensagem', h('textarea', { rows: 4, maxLength: 1000, value: g.text, onchange: (e) => { g.text = e.target.value; } })),
+        h('div', { className: 'pair' }, input('Esperar (minutos)', 'delay', { type: 'number', min: 0, max: 15, required: true }),
+          h('label', { className: 'field' }, 'Quando', h('select', { onchange: (e) => { g.when = e.target.value; sync(); } }, ...[['sempre', 'A qualquer hora'], ['fora', 'Fora do horário']].map(([v, t]) => h('option', { value: v, selected: g.when === v }, t))))),
+        hours, h('div', { className: 'actions' }, ...[['whatsapp', 'WhatsApp'], ['direct', 'Direct'], ['comentario', 'Comentários']].map(([k, t]) => check(t, g.kinds.includes(k), has('kinds', k)))), note,
+        h('div', {}, h('button', { className: 'pri' }, 'Salvar'))));
+    sync();
+  }).catch((e) => toast(e.message));
+  return el;
 }
 
 // A mesma pessoa pode ter comentário e direct: vale a conversa mais recente.
