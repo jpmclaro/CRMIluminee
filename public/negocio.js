@@ -1,4 +1,5 @@
 // Pedidos, compras e estoque. As peças comuns das telas vêm de app.js.
+import { kindOf, plain, show } from './documento.js';
 import { check, hourly, ready, suggest } from './preco.js';
 import { api, attempt, can, current, drafts, frame, go, h, me, mediaUrl, toast, view, when } from './app.js';
 
@@ -57,10 +58,15 @@ export async function moveOrder(id, stage) {
 
 const optionsText = (l) => l.options.map((o) => `${o.grp}: ${o.name}${o.custom ? ' (só neste pedido)' : ''}`).join(' · ');
 const DID = {
-  criou: () => 'criou o pedido', comprador: (d) => (d.empresa ? 'marcou o cliente como empresa' : 'marcou o cliente como pessoa física'), orcou: () => 'criou o orçamento', enviou: (d) => `enviou o orçamento${can('valores') ? ` de ${brl(d.valor)}` : ''}`, aprovou: (d) => `marcou que o cliente aprovou${can('valores') ? ` ${brl(d.valor)}` : ''}`, alterou: (d) => `alterou o pedido${d.para !== undefined && can('valores') ? `, de ${brl(d.de)} para ${brl(d.para)}` : ''}`,
+  criou: () => 'criou o pedido', comprador: (d) => (d.empresa ? 'marcou o cliente como empresa' : 'marcou o cliente como pessoa física'), documento: (d) => (d.apagou ? 'apagou o CPF ou CNPJ' : 'informou o CPF ou CNPJ'), orcou: () => 'criou o orçamento', enviou: (d) => `enviou o orçamento${can('valores') ? ` de ${brl(d.valor)}` : ''}`, aprovou: (d) => `marcou que o cliente aprovou${can('valores') ? ` ${brl(d.valor)}` : ''}`, alterou: (d) => `alterou o pedido${d.para !== undefined && can('valores') ? `, de ${brl(d.de)} para ${brl(d.para)}` : ''}`,
   moveu: (d, names) => `passou de ${names[d.de]} para ${names[d.para]}`, cancelou: () => 'cancelou o pedido',
   recebeu: (d) => (can('valores') ? `registrou ${brl(d.valor)}` : 'registrou um pagamento'), estornou: (d) => (can('valores') ? `estornou ${brl(d.valor)}` : 'estornou um pagamento'),
 };
+const documentInput = (value, oninput) => text(show(value), (v) => oninput(v), { maxLength: 20, autocapitalize: 'characters', placeholder: '000.000.000-00', 'aria-label': 'CPF ou CNPJ' });
+function documentForm(value, act, save) {
+  let typed = value ?? '';
+  return h('form', { className: 'inline', onsubmit: act(async () => { await save(typed); toast(plain(typed) ? 'CPF ou CNPJ salvo' : 'CPF ou CNPJ apagado'); }) }, documentInput(value, (v) => { typed = v; }), h('button', {}, 'Salvar'));
+}
 export async function orderView() {
   const id = current;
   const [r, { stages }, rule] = await Promise.all([api(`/pedidos/${id}`), api('/pedidos'), getRule()]);
@@ -78,7 +84,8 @@ export async function orderView() {
       !canceled && missing.length > 0 && h('p', { className: 'warn' }, `Falta no estoque: ${missing.join(', ')}`),
       h('p', {}, [o.ship_by ? `Enviar até ${day(o.ship_by)}` : 'Sem data de envio', o.event_on && `festa ou uso em ${day(o.event_on)}`].filter(Boolean).join(', ')),
       o.address && h('p', { className: 'pre' }, o.address),
-      charge || (quote && edit) ? h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!o.company, onchange: act((e) => api(`/pedidos/${id}/comprador`, { company: e.target.checked })) }), 'O cliente é empresa e compra com CNPJ') : o.company && h('p', { className: 'mut' }, 'Cliente com CNPJ'),
+      charge || (quote && edit) ? h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!o.company, disabled: !!o.document, onchange: act((e) => api(`/pedidos/${id}/comprador`, { company: e.target.checked })) }), 'O cliente é empresa e compra com CNPJ') : o.company && h('p', { className: 'mut' }, 'Cliente com CNPJ'),
+      (charge || (quote && edit)) && h('details', {}, h('summary', {}, o.document ? `${o.document.length === 11 ? 'CPF' : 'CNPJ'} ${show(o.document)}` : 'Informar CPF ou CNPJ, para a nota'), documentForm(o.document, act, (document) => api(`/pedidos/${id}/comprador`, { document }))),
       charge && o.company === null && h('p', { className: 'mut' }, 'Ainda não informado se é pessoa física ou empresa. ', h('button', { className: 'link', onclick: act(() => api(`/pedidos/${id}/comprador`, { company: false })) }, 'É pessoa física')),
       h('div', { className: 'actions' },
         r.conversation && h('button', { onclick: () => go('open', r.conversation) }, 'Abrir conversa'),
@@ -156,14 +163,28 @@ function partsEditor(list, items, label, changed) {
 }
 
 const groupsOf = (item) => [...new Set(item.options.map((o) => o.grp))];
+// O número decide se é empresa. Enquanto não é válido, vale a marca.
+function buyerFields(d) {
+  const firm = h('input', { type: 'checkbox', checked: d.company, disabled: !!kindOf(d.document), onchange: (e) => { d.company = e.target.checked; } }), hint = h('small', {});
+  const input = documentInput(d.document, (v) => {
+    d.document = v;
+    const kind = kindOf(v);
+    firm.disabled = !!kind;
+    if (kind) d.company = firm.checked = kind === 'cnpj';
+    hint.className = ''; hint.textContent = kind ? `${kind.toUpperCase()} válido` : '';
+  });
+  input.onchange = () => { if (plain(d.document) && !kindOf(d.document)) { hint.className = 'warn'; hint.textContent = 'Este número não é válido. Confira ou deixe em branco.'; } };
+  return h('div', {}, h('label', { className: 'field' }, 'CPF ou CNPJ (opcional)', input, hint), h('label', { className: 'check' }, firm, 'O cliente é empresa e compra com CNPJ'));
+}
 export async function orderForm() {
   const from = current, screen = view, editing = screen === 'editorder', quote = screen === 'newquote';
   const [items, old, conv, rule] = await Promise.all([api('/itens'), editing ? api(`/pedidos/${from}`) : null, !editing && from ? api(`/conversas/${from}`) : null, getRule()]);
+  const last = conv ? await api(`/clientes/${conv.conversation.lead_id}/comprador`) : {};
   if (view !== screen || current !== from) return;
   const byId = new Map(items.map((i) => [i.id, i])), sells = items.filter((i) => i.sells);
   // pick: opção escolhida em cada grupo. custom: a que vale só para este pedido.
   const lineFor = (item) => ({ item: item?.id ?? '', description: '', qty: 1, pick: Object.fromEntries((item ? groupsOf(item) : []).map((g) => [g, item.options.find((o) => o.grp === g && o.standard)?.id ?? ''])), custom: {}, price: item?.price ?? undefined, minutes: item?.minutes ?? undefined });
-  const d = { customer: '', eventOn: '', shipBy: '', address: '', notes: '', company: false, freight: undefined, discount: undefined, lines: [lineFor(null)], extras: [] };
+  const d = { customer: '', eventOn: '', shipBy: '', address: '', notes: '', company: !!last.company, document: last.document ?? '', freight: undefined, discount: undefined, lines: [lineFor(null)], extras: [] };
   if (old) {
     const o = old.order;
     Object.assign(d, { customer: o.customer, eventOn: o.event_on ?? '', shipBy: o.ship_by ?? '', address: o.address, notes: o.notes, freight: o.freight || undefined, discount: o.discount || undefined,
@@ -223,8 +244,8 @@ export async function orderForm() {
   const date = (key) => h('input', { type: 'date', value: d[key], onchange: (e) => { d[key] = e.target.value; } });
   const area = (key, props) => h('textarea', { rows: 3, value: d[key], ...props, oninput: (e) => { d[key] = e.target.value; } });
   const save = attempt(async () => {
-    const { company, ...rest } = d;
-    const body = { ...rest, ...(!editing && { company }), lines: d.lines.map((l) => ({ ...(l.item && { item: l.item }), description: l.description, qty: l.qty, price: l.price ?? 0, minutes: l.minutes,
+    const { company, document, ...rest } = d;
+    const body = { ...rest, ...(!editing && { company, document }), lines: d.lines.map((l) => ({ ...(l.item && { item: l.item }), description: l.description, qty: l.qty, price: l.price ?? 0, minutes: l.minutes,
       options: Object.values(l.pick).filter((v) => v && v !== 'custom'), custom: Object.entries(l.pick).filter(([, v]) => v === 'custom').map(([grp]) => ({ grp, ...l.custom[grp] })) })) };
     if (editing) await api(`/pedidos/${from}`, body);
     const id = editing ? from : (await api('/pedidos', { ...body, quote, ...(conv && { lead: conv.conversation.lead_id }) })).id;
@@ -233,7 +254,7 @@ export async function orderForm() {
   });
   frame(editing ? `Alterar ${old.order.stage === 'orcamento' ? 'orçamento' : 'pedido'} nº ${old.order.number}` : quote ? 'Novo orçamento' : 'Novo pedido', h('main', { className: 'page' }, h('form', { onsubmit: save },
     box(field('Cliente', text(d.customer, (v) => { d.customer = v; }, { required: true, maxLength: 120 })),
-      !editing && h('label', { className: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { d.company = e.target.checked; } }), 'O cliente é empresa e compra com CNPJ'),
+      !editing && buyerFields(d),
       h('div', { className: 'pair' }, field('Enviar até', date('shipBy')), field('Data da festa ou de uso', date('eventOn')))),
     linesEl,
     box(field('Personalização e observações', area('notes', { maxLength: 2000, placeholder: 'Nome, tema, cores, aroma' })), field('Endereço de entrega', area('address', { maxLength: 500, rows: 2 })),
@@ -263,6 +284,32 @@ export async function stockView() {
 
 const MOVED = { compra: 'Compra', producao: 'Produção', consumo: 'Usado na produção', pedido: 'Pedido', devolucao: 'Voltou do pedido', contagem: 'Contagem' };
 let copy = null;
+// Código fiscal do produto. A busca usa a tabela da Receita, porque ninguém sabe o número de cabeça.
+function ncmBox(d) {
+  const found = h('div', {}), now = h('small', {});
+  const code = text(d.ncm, (v) => { d.ncm = v.replace(/\D/g, ''); }, { maxLength: 10, inputMode: 'numeric', placeholder: '00000000', pattern: '(\\D*\\d\\D*){8}', title: '8 números' });
+  const check = attempt(async () => {
+    now.className = ''; now.textContent = '';
+    if (!d.ncm) return;
+    const [r] = d.ncm.length === 8 ? await api(`/ncm?q=${d.ncm}`) : [];
+    now.className = r ? '' : 'warn'; now.textContent = r?.name ?? (d.ncm.length === 8 ? 'Não achei este código na tabela. Confira com o contador.' : 'O código tem 8 números.');
+  });
+  code.onchange = check;
+  const word = h('input', { maxLength: 60, placeholder: 'Exemplo: vela, cerâmica, madeira', 'aria-label': 'Buscar código fiscal pelo nome' });
+  const search = attempt(async () => {
+    const q = word.value.trim();
+    if (q.length < 3) return found.replaceChildren(h('p', { className: 'mut' }, 'Escreva pelo menos 3 letras.'));
+    const list = await api(`/ncm?q=${encodeURIComponent(q)}`);
+    found.replaceChildren(...(list.length ? list.map((r) => h('div', { className: 'line' }, h('button', { type: 'button', className: 'link', onclick: () => { d.ncm = code.value = r.code; found.replaceChildren(); check(); } }, `${r.code} · ${r.name}`))) : [h('p', { className: 'mut' }, 'Nada com esse nome. Tente o material ou o uso do produto.')]));
+  });
+  word.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); search(); } };
+  check();
+  // Fechado, o campo com erro impediria salvar sem dizer por quê.
+  const all = h('details', { open: !!d.ncm }, h('summary', {}, 'Código fiscal, para a nota (opcional)'), h('div', { className: 'quote' },
+    field('NCM', code), now, h('div', { className: 'inline' }, word, h('button', { type: 'button', onclick: search }, 'Buscar')), found, h('small', { className: 'mut' }, 'A busca ajuda a achar. Confirme o código com um contador antes de emitir notas.')));
+  code.oninvalid = () => { all.open = true; };
+  return all;
+}
 export async function itemView() {
   const id = current, isNew = id === 'novo';
   const [items, history, rule] = await Promise.all([api('/itens'), isNew ? [] : api(`/itens/${id}/historico`), getRule()]);
@@ -271,7 +318,7 @@ export async function itemView() {
   if (!isNew && !old) { toast('Item não encontrado'); return go('stock'); }
   copy = null;
   const plain = (list) => (list ?? []).map((p) => ({ item: p.item, qty: p.qty }));
-  const d = { name: old?.name ?? '', supply: old?.supply ?? 'compra', unit: old?.unit ?? 'un', buyUnit: old?.buy_unit ?? '', buyFactor: old?.buy_factor ?? 1, sells: old?.sells ?? false, price: old?.price ?? undefined, minStock: old?.min_stock || undefined, minutes: old?.minutes ?? undefined,
+  const d = { name: old?.name ?? '', supply: old?.supply ?? 'compra', unit: old?.unit ?? 'un', buyUnit: old?.buy_unit ?? '', buyFactor: old?.buy_factor ?? 1, sells: old?.sells ?? false, price: old?.price ?? undefined, minStock: old?.min_stock || undefined, minutes: old?.minutes ?? undefined, ncm: old?.ncm ?? '',
     parts: plain(old?.parts), options: (old?.options ?? []).map((o) => ({ grp: o.grp, name: o.name, standard: o.standard, priceAdd: o.priceAdd, parts: plain(o.parts) })) };
   const others = items.filter((i) => i.id !== id), body = h('div', {}), byId = new Map(items.map((i) => [i.id, i]));
   // Antes da primeira compra, o custo é digitado por unidade de compra, como está na nota.
@@ -300,7 +347,8 @@ export async function itemView() {
           field('Quanto tem em cada', number(d.buyFactor, (v) => { d.buyFactor = v; note(); }, { min: 0.001 }), 'Exemplo: 1000 g em 1 kg')),
         d.supply === 'compra' && typed && field(`Quanto custa cada ${d.buyUnit || d.unit} (opcional)`, number(cost, (v) => { cost = v; }, { step: 0.01 }), 'Para o que você já tinha. Depois da primeira compra registrada, o custo sai das compras.'),
         sells && field(d.supply === 'compra' ? 'Tempo para separar e embalar cada um, em minutos' : 'Tempo para fazer cada um, em minutos', number(d.minutes, (v) => { d.minutes = v; }), 'Fez 10 em 2 horas? São 12 minutos cada.'),
-        sells && price && field('Preço de venda', number(d.price, (v) => { d.price = v; }, { step: 0.01 }))),
+        sells && price && field('Preço de venda', number(d.price, (v) => { d.price = v; }, { step: 0.01 })),
+        sells && d.supply !== 'servico' && ncmBox(d)),
       makes && box(h('h2', {}, 'Composição'), h('p', { className: 'mut' }, 'O que entra em cada unidade. O mesmo insumo pode servir a vários produtos.'), partsEditor(d.parts, others, 'Acrescentar insumo', () => body.onchange())),
       sells && box(h('h2', {}, 'Opções do cliente'), h('p', { className: 'mut' }, 'Use quando o cliente escolhe, como recipiente ou embalagem. O padrão já vem marcado no pedido, e sempre dá para fazer diferente em um só pedido.'),
         ...d.options.map((o, i) => h('div', { className: 'draft' },

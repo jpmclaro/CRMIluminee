@@ -1,4 +1,5 @@
 import { Refused } from './inbox.js';
+import { kindOf, plain } from '../public/documento.js';
 import { can, moves } from './roles.js';
 import { move, plan, STOCKED } from './stock.js';
 
@@ -14,6 +15,15 @@ const settingsOf = async (c, tenantId) => {
   return { mode: 'producao', deposit: true, ...t.settings };
 };
 
+// Com CPF ou CNPJ, é ele que diz se o cliente é empresa. Sem documento, vale o que a pessoa marcou.
+const buyer = ({ document, company }) => {
+  const number = plain(document);
+  if (!number) return { document: null, company: company ?? null };
+  const kind = kindOf(number);
+  if (!kind) throw new Refused('Este CPF ou CNPJ não é válido. Confira os números ou deixe em branco.');
+  return { document: number, company: kind === 'cnpj' };
+};
+
 export function createOrders(db) {
   const tx = (user, fn) => db.tenant(user.tenantId, fn);
   const log = (c, user, id, detail) => c.query("insert into events (tenant_id, user_id, order_id, kind, detail) values ($1, $2, $3, 'pedido', $4)", [user.tenantId, user.id, id, detail]);
@@ -25,7 +35,7 @@ export function createOrders(db) {
   };
   const hide = (user, o) => {
     if (can(user.role, 'valores')) return o;
-    const { total, paid: _, freight, discount, ...rest } = o;
+    const { total, paid: _, freight, discount, document, ...rest } = o;
     return rest;
   };
 
@@ -149,11 +159,12 @@ export function createOrders(db) {
         customer ||= l.name;
       }
       if (!customer) throw new Refused('Diga o nome do cliente');
+      const b = buyer(d);
       await c.query('select pg_advisory_xact_lock(hashtextextended($1, 3))', [user.tenantId]);
       const { rows: [o] } = await c.query(
-        `insert into orders (tenant_id, number, lead_id, customer, event_on, ship_by, address, notes, freight, discount, total, stage, company)
-         values ($1, (select coalesce(max(number), 0) + 1 from orders), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id, number`,
-        [user.tenantId, d.lead || null, customer, ...fields(d), totalOf(d), d.quote ? 'orcamento' : 'sinal', d.company ?? null]);
+        `insert into orders (tenant_id, number, lead_id, customer, event_on, ship_by, address, notes, freight, discount, total, stage, company, document)
+         values ($1, (select coalesce(max(number), 0) + 1 from orders), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id, number`,
+        [user.tenantId, d.lead || null, customer, ...fields(d), totalOf(d), d.quote ? 'orcamento' : 'sinal', b.company, b.document]);
       await setLines(c, user, o.id, d);
       await log(c, user, o.id, { acao: d.quote ? 'orcou' : 'criou' });
       if (d.lead) await setLead(c, user, d.lead, d.quote ? 'orcamento' : 'fechado');
@@ -258,13 +269,18 @@ export function createOrders(db) {
     }),
 
     // Vale em qualquer etapa: muitas vezes só se sabe que é empresa quando ela pede a nota.
-    setCompany: (user, id, company) => tx(user, async (c) => {
+    setBuyer: (user, id, d) => tx(user, async (c) => {
       const o = await locked(c, id);
-      if (o.company === company) return { ok: true };
-      await c.query('update orders set company = $2 where id = $1', [id, company]);
-      await log(c, user, id, { acao: 'comprador', empresa: company });
+      const b = buyer({ document: d.document ?? o.document, company: d.company ?? o.company });
+      if (d.company !== undefined && d.company !== b.company) throw new Refused('O CPF ou CNPJ informado diz outra coisa. Mude ou apague o número.');
+      if (o.company === b.company && o.document === b.document) return { ok: true };
+      await c.query('update orders set company = $2, document = $3 where id = $1', [id, b.company, b.document]);
+      // O número fica só no pedido: o histórico aparece para mais perfis.
+      await log(c, user, id, o.document === b.document ? { acao: 'comprador', empresa: b.company } : { acao: 'documento', apagou: !b.document });
       return { ok: true };
     }),
+    // O que foi usado no último pedido deste cliente, para não digitar de novo.
+    lastBuyer: (user, lead) => tx(user, async (c) => (await c.query("select document, company from orders where lead_id = $1 and stage <> 'cancelado' and company is not null order by number desc limit 1", [lead])).rows[0] ?? {}),
 
     // A produção vê a imagem do pedido sem ter acesso à conversa.
     image: (user, id) => tx(user, async (c) => {
