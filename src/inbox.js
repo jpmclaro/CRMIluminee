@@ -98,7 +98,7 @@ export function createInbox(db, adapters) {
       const { rows: events } = await c.query(
         `select e.kind, e.detail, e.created_at, u.name as user from events e join users u on u.tenant_id = e.tenant_id and u.id = e.user_id
          where e.lead_id = $1 order by e.id desc limit 20`, [conversation.lead_id]);
-      const { rows: orders } = await c.query("select id, number from orders where lead_id = $1 and stage <> 'cancelado' order by number desc limit 5", [conversation.lead_id]);
+      const { rows: orders } = await c.query("select id, number, stage = 'orcamento' as quote from orders where lead_id = $1 and stage <> 'cancelado' order by number desc limit 5", [conversation.lead_id]);
       return { conversation, messages: rows, events, orders };
     }),
 
@@ -174,7 +174,7 @@ export function createInbox(db, adapters) {
         if (userId) await c.query('update leads set owner_id = $2 where id = $1 and owner_id is null', [conv.lead_id, userId]);
       });
       if (error) throw new Refused('A mensagem não foi enviada. Tente de novo.');
-      return inbox.open(tenantId, id);
+      return { ...await inbox.open(tenantId, id), sent: msg.id };
     },
   };
   return inbox;

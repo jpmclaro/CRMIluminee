@@ -89,3 +89,22 @@ test('recusa tipo não aceito, arquivo quebrado e vazio, sem enviar', async () =
     assert.ok((await send(Buffer.from(data), type)).statusCode >= 400);
   assert.equal(out.length, n);
 });
+
+test('orçamento leva o mockup na mesma mensagem, e a imagem fica no pedido', async () => {
+  make('mockup.png', '-i', 'color=c=red:s=32x32', '-frames:v', '1');
+  const call = (method, url, payload, headers) => app.inject({ method, url: `/api${url}`, cookies: cookies.a, payload, headers });
+  const lead = (await inbox.open(t, id)).conversation.lead_id;
+  const item = (await call('POST', '/itens', { name: 'Caneca', unit: 'un', supply: 'servico', sells: true, price: 30 })).json().id;
+  const o = (await call('POST', '/pedidos', { lead, quote: true, lines: [{ item, qty: 2, price: 30, options: [] }], extras: [] })).json().id;
+  const n = out.length;
+  const text = encodeURIComponent('Orçamento nº 1\nTotal: R$ 60,00');
+  const bad = await call('POST', `/pedidos/${o}/orcamento/imagem`, Buffer.from('%PDF-1.4'), { 'content-type': 'application/pdf', 'x-texto': text });
+  assert.equal(bad.statusCode, 409);
+  const r = await call('POST', `/pedidos/${o}/orcamento/imagem`, await fs.readFile(path.join(dir, 'mockup.png')), { 'content-type': 'image/png', 'x-texto': text, 'x-validade': '2030-01-10' });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(out.length, n + 1);
+  assert.ok(out.at(-1).image && out.at(-1).caption === 'Orçamento nº 1\nTotal: R$ 60,00');
+  const { order } = (await call('GET', `/pedidos/${o}`)).json();
+  assert.ok(order.image_id && order.quote.image === order.image_id && order.quote.until === '2030-01-10');
+  assert.equal((await call('GET', `/pedidos/${o}/imagem`)).statusCode, 200);
+});

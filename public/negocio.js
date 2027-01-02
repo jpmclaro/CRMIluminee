@@ -1,6 +1,6 @@
 // Pedidos, compras e estoque. As peças comuns das telas vêm de app.js.
 import { check, hourly, ready, suggest } from './preco.js';
-import { api, attempt, can, current, frame, go, h, me, mediaUrl, toast, view, when } from './app.js';
+import { api, attempt, can, current, drafts, frame, go, h, me, mediaUrl, toast, view, when } from './app.js';
 
 export const brl = (n) => Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const num = (n) => Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 3 });
@@ -34,6 +34,19 @@ export function orderCard(o) {
       'total' in o && (o.total > o.paid ? h('span', { className: 'mut' }, `Falta ${brl(o.total - o.paid)}`) : h('span', { className: 'mut' }, 'Pago'))),
     o.missing > 0 && h('span', { className: 'warn' }, o.missing === 1 ? 'Falta 1 item no estoque' : `Faltam ${o.missing} itens no estoque`)];
 }
+const since = (d) => Math.floor((Date.now() - new Date(d)) / 864e5);
+// Depois de dois dias sem resposta, ela decide se manda um lembrete.
+const quoteState = (sent, answered, changed) => {
+  if (!sent) return ['Ainda não enviado', 'mut'];
+  if (changed) return ['Alterado depois do envio', 'warn'];
+  if (answered) return ['O cliente respondeu', 'good'];
+  const n = since(sent);
+  return [n < 1 ? 'Enviado hoje' : n === 1 ? 'Enviado há 1 dia' : `Sem resposta há ${n} dias`, n >= 2 ? 'warn' : 'mut'];
+};
+export function quoteLine(q) {
+  const [label, tone] = quoteState(q.sent_at, q.answered, q.changed);
+  return h('div', {}, h('button', { className: 'more', onclick: () => go('order', q.id) }, `Orçamento nº ${q.number} · ${brl(q.total)}`), h('span', { className: tone }, label));
+}
 export const canMove = (from, to) => from !== to && me.moves.includes(from) && me.moves.includes(to);
 export async function moveOrder(id, stage) {
   const { negative } = await api(`/pedidos/${id}/etapa`, { stage });
@@ -44,7 +57,7 @@ export async function moveOrder(id, stage) {
 
 const optionsText = (l) => l.options.map((o) => `${o.grp}: ${o.name}${o.custom ? ' (só neste pedido)' : ''}`).join(' · ');
 const DID = {
-  criou: () => 'criou o pedido', alterou: (d) => `alterou o pedido${d.para !== undefined && can('valores') ? `, de ${brl(d.de)} para ${brl(d.para)}` : ''}`,
+  criou: () => 'criou o pedido', orcou: () => 'criou o orçamento', enviou: (d) => `enviou o orçamento${can('valores') ? ` de ${brl(d.valor)}` : ''}`, aprovou: (d) => `marcou que o cliente aprovou${can('valores') ? ` ${brl(d.valor)}` : ''}`, alterou: (d) => `alterou o pedido${d.para !== undefined && can('valores') ? `, de ${brl(d.de)} para ${brl(d.para)}` : ''}`,
   moveu: (d, names) => `passou de ${names[d.de]} para ${names[d.para]}`, cancelou: () => 'cancelou o pedido',
   recebeu: (d) => (can('valores') ? `registrou ${brl(d.valor)}` : 'registrou um pagamento'), estornou: (d) => (can('valores') ? `estornou ${brl(d.valor)}` : 'estornou um pagamento'),
 };
@@ -56,38 +69,75 @@ export async function orderView() {
   const names = { produzir: 'Em produção', ...Object.fromEntries(stages.map((s) => [s.id, s.name])) };
   const reload = () => view === 'order' && current === id && orderView();
   const act = (fn) => attempt(async (e) => { try { await fn(e); } finally { await reload(); } });
-  const canceled = o.stage === 'cancelado', edit = can('pedidos-editar') && !canceled, charge = (can('pedidos-editar') || can('financeiro')) && !canceled;
-  const stage = select(o.stage, [[o.stage, names[o.stage]], ...stages.filter((s) => canMove(o.stage, s.id)).map((s) => [s.id, s.name])], act((v) => moveOrder(id, v)), { 'aria-label': 'Etapa do pedido' });
+  const quote = o.stage === 'orcamento', canceled = o.stage === 'cancelado', edit = can('pedidos-editar') && !canceled, charge = (can('pedidos-editar') || can('financeiro')) && !canceled && !quote;
+  const stage = quote ? '' : select(o.stage, [[o.stage, names[o.stage]], ...stages.filter((s) => canMove(o.stage, s.id)).map((s) => [s.id, s.name])], act((v) => moveOrder(id, v)), { 'aria-label': 'Etapa do pedido' });
   const amount = number(o.total > o.paid ? clean(o.total - o.paid) : undefined, () => {}, { min: 0.01, step: 0.01, required: true, 'aria-label': 'Valor recebido' });
   const giveBack = h('input', { type: 'checkbox', checked: true });
-  frame(`Pedido nº ${o.number}`, h('main', { className: 'page' },
+  frame(`${quote ? 'Orçamento' : 'Pedido'} nº ${o.number}`, h('main', { className: 'page' },
     box(h('div', { className: 'row' }, h('strong', { className: 'big' }, o.customer), canceled ? h('span', { className: 'warn' }, 'Cancelado') : stage),
       !canceled && missing.length > 0 && h('p', { className: 'warn' }, `Falta no estoque: ${missing.join(', ')}`),
       h('p', {}, [o.ship_by ? `Enviar até ${day(o.ship_by)}` : 'Sem data de envio', o.event_on && `festa ou uso em ${day(o.event_on)}`].filter(Boolean).join(', ')),
       o.address && h('p', { className: 'pre' }, o.address),
       h('div', { className: 'actions' },
         r.conversation && h('button', { onclick: () => go('open', r.conversation) }, 'Abrir conversa'),
-        edit && ['sinal', 'comprar'].includes(o.stage) && h('button', { onclick: () => go('editorder', id) }, 'Alterar pedido'))),
+        edit && ['orcamento', 'sinal', 'comprar'].includes(o.stage) && h('button', { onclick: () => go('editorder', id) }, quote ? 'Alterar orçamento' : 'Alterar pedido'))),
+    quote && quoteBox(r, act),
     box(h('h2', {}, 'Itens'), ...lines.map((l) => h('div', { className: 'line' }, h('div', {}, h('strong', {}, `${num(l.qty)} × ${l.description}`), l.options.length > 0 && h('div', { className: 'mut' }, optionsText(l))), 'price' in l && h('span', {}, brl(l.qty * l.price)))),
       o.notes && h('p', { className: 'pre note' }, o.notes),
       o.image_id && h('a', { href: `/api/pedidos/${id}/imagem`, target: '_blank', rel: 'noopener' }, h('img', { className: 'art', src: `/api/pedidos/${id}/imagem?${o.image_id}`, alt: 'Imagem de referência do pedido' })),
       edit && photos?.length > 0 && h('details', {}, h('summary', {}, o.image_id ? 'Trocar a imagem de referência' : 'Escolher uma imagem da conversa para a produção seguir'),
         h('div', { className: 'thumbs' }, ...photos.map((m) => h('button', { 'aria-pressed': String(m === o.image_id), 'aria-label': m === o.image_id ? 'Tirar esta imagem' : 'Usar esta imagem', onclick: act(() => api(`/pedidos/${id}/imagem`, { message: m === o.image_id ? null : m })) }, h('img', { src: mediaUrl(m), alt: '', loading: 'lazy' })))))),
-    payments && box(h('h2', {}, 'Pagamento'),
+    o.quote && !quote && h('details', {}, h('summary', {}, `Orçamento enviado${o.approved_at ? `, aprovado em ${when(o.approved_at)}` : ''}`), h('p', { className: 'pre note' }, o.quote.text)),
+    payments && box(h('h2', {}, quote ? 'Valor' : 'Pagamento'),
       o.freight > 0 && h('div', { className: 'line' }, 'Frete', h('span', {}, brl(o.freight))), o.discount > 0 && h('div', { className: 'line' }, 'Desconto', h('span', {}, `- ${brl(o.discount)}`)),
       h('div', { className: 'line' }, h('strong', {}, 'Total'), h('strong', {}, brl(o.total))),
-      ...payments.map((p) => h('div', { className: 'line' }, h('span', {}, `Recebido em ${when(p.created_at)} `, h('span', { className: 'mut' }, p.user)), h('span', {}, brl(p.amount), ' ',
+      ...(quote ? [] : payments).map((p) => h('div', { className: 'line' }, h('span', {}, `Recebido em ${when(p.created_at)} `, h('span', { className: 'mut' }, p.user)), h('span', {}, brl(p.amount), ' ',
         charge && h('button', { className: 'link', onclick: act(async () => { if (confirm(`Estornar ${brl(p.amount)}? O registro continua no histórico.`)) await api(`/pedidos/${id}/estornar`, { payment: p.id }); }) }, 'Estornar')))),
-      o.total > o.paid ? h('div', { className: 'line' }, h('strong', {}, 'Falta receber'), h('strong', { className: 'warn' }, brl(o.total - o.paid))) : h('p', { className: 'mut' }, 'Tudo recebido.'),
+      quote ? '' : o.total > o.paid ? h('div', { className: 'line' }, h('strong', {}, 'Falta receber'), h('strong', { className: 'warn' }, brl(o.total - o.paid))) : h('p', { className: 'mut' }, 'Tudo recebido.'),
       charge && o.total > o.paid && h('form', { className: 'inline', onsubmit: act(async () => { await api(`/pedidos/${id}/pagamentos`, { amount: Number(amount.value) }); toast('Pagamento registrado'); }) }, amount, h('button', { className: 'pri' }, 'Registrar pagamento'))),
     !canceled && 'cost' in r && priceBox(rule, { total: o.total, freight: o.freight, materials: r.cost, minutes: lines.reduce((n, l) => n + l.qty * (l.minutes ?? 0), 0), costless: r.costless,
       timeless: lines.filter((l) => l.minutes === null && !['compra', 'servico'].includes(l.supply)).map((l) => l.description) }),
     needs.length > 0 && box(h('h2', {}, 'O que este pedido usa'), ...needs.map((n) => h('div', { className: 'line' }, h('span', {}, n.name, n.extra && h('span', { className: 'mut' }, ' (acrescentado)')),
       h('span', {}, `${num(n.qty)} ${n.unit} `, !o.consumed_at && h('span', { className: 'mut' }, `de ${num(n.on_hand)} em estoque`)))), o.consumed_at && h('p', { className: 'mut' }, 'Já saiu do estoque.')),
     h('details', {}, h('summary', {}, 'Histórico'), ...events.map((e) => h('p', { className: 'mut' }, `${e.user} ${DID[e.detail.acao]?.(e.detail, names) ?? ''}, ${when(e.created_at)}`))),
-    edit && h('details', {}, h('summary', {}, 'Cancelar pedido'), o.paid > 0 && h('p', { className: 'warn' }, `Há ${brl(o.paid)} recebidos. Se devolver o dinheiro, estorne o pagamento antes.`),
+    edit && h('details', {}, h('summary', {}, quote ? 'O cliente não quis' : 'Cancelar pedido'), o.paid > 0 && h('p', { className: 'warn' }, `Há ${brl(o.paid)} recebidos. Se devolver o dinheiro, estorne o pagamento antes.`),
       o.consumed_at && h('label', { className: 'check' }, giveBack, 'Devolver os itens ao estoque'),
-      h('button', { onclick: act(async () => { if (confirm(`Cancelar o pedido nº ${o.number}?`)) { await api(`/pedidos/${id}/cancelar`, { giveBack: giveBack.checked }); toast('Pedido cancelado'); } }) }, 'Cancelar pedido'))), { back: 'kanban' });
+      h('button', { onclick: act(async () => { if (confirm(quote ? `Descartar o orçamento nº ${o.number}?` : `Cancelar o pedido nº ${o.number}?`)) { await api(`/pedidos/${id}/cancelar`, { giveBack: giveBack.checked }); toast(quote ? 'Orçamento descartado' : 'Pedido cancelado'); } }) }, quote ? 'Descartar orçamento' : 'Cancelar pedido'))), { back: 'kanban' });
+}
+
+function quoteText(r, deposit, until) {
+  const o = r.order;
+  return [`Orçamento nº ${o.number}`, '', ...r.lines.map((l) => `• ${num(l.qty)} × ${l.description}${l.options.length ? ` (${l.options.map((x) => x.name).join(', ')})` : ''}: ${brl(l.qty * l.price)}`),
+    o.freight > 0 && `Frete: ${brl(o.freight)}`, o.discount > 0 && `Desconto: ${brl(o.discount)}`, `Total: ${brl(o.total)}`, '', o.ship_by && `Envio até ${day(o.ship_by)}.`,
+    deposit > 0 && `Para confirmar, o sinal é de ${brl(deposit)}.`, until && `Este orçamento vale até ${day(until)}.`].filter((x) => x !== false && x != null && x !== 0).join('\n');
+}
+function quoteBox(r, act) {
+  const o = r.order, q = o.quote, photo = r.channel === 'whatsapp';
+  const d = { deposit: Math.round(o.total * 50) / 100, until: new Date(Date.now() + 7 * 864e5).toLocaleDateString('sv-SE') };
+  const body = h('textarea', { rows: 9, value: quoteText(r, d.deposit, d.until), 'aria-label': 'Texto do orçamento', maxLength: 4000 });
+  const fill = () => { body.value = quoteText(r, d.deposit, d.until); };
+  const seen = h('div', {});
+  const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', onchange: () => {
+    seen.querySelectorAll('img').forEach((i) => URL.revokeObjectURL(i.src));
+    seen.replaceChildren(...(file.files[0] ? [h('img', { className: 'art', alt: 'Mockup escolhido', src: URL.createObjectURL(file.files[0]) })] : []));
+  } });
+  const send = act(async () => {
+    if (file.files[0]) await api(`/pedidos/${o.id}/orcamento/imagem`, null, { method: 'POST', body: file.files[0], headers: { 'content-type': file.files[0].type, 'x-nome': encodeURIComponent(file.files[0].name), 'x-texto': encodeURIComponent(body.value), 'x-validade': d.until } });
+    else await api(`/pedidos/${o.id}/orcamento`, { text: body.value, until: d.until });
+    toast('Orçamento enviado');
+  });
+  const copy = () => { body.select(); document.execCommand('copy'); toast('Texto copiado'); };
+  const [label, tone] = quoteState(q?.sent_at, r.answered, q?.changed), late = q && !r.answered && !q.changed && since(q.sent_at) >= 2;
+  const ask = q?.changed ? 'O orçamento mudou depois do envio. O cliente aprovou a versão atual?' : q ? `O cliente aprovou ${brl(o.total)}?` : 'O orçamento não foi enviado por aqui. O cliente aprovou mesmo assim?';
+  const answer = h('div', { className: 'actions' }, h('button', { className: q ? 'pri' : '', onclick: act(async () => { if (confirm(ask)) { await api(`/pedidos/${o.id}/aprovar`, {}); toast('Aprovado. Agora é um pedido.'); } }) }, 'O cliente aprovou'),
+      late && r.conversation && h('button', { onclick: () => { drafts.set(r.conversation, `Oi, ${o.customer.split(' ')[0]}! Conseguiu ver o orçamento? Se quiser mudar alguma coisa, me avise.`); go('open', r.conversation); } }, 'Escrever lembrete'));
+  const form = h('details', { open: !q || !!q.changed }, h('summary', {}, q ? 'Enviar de novo' : 'Enviar ao cliente'), h('form', { className: 'quote', onsubmit: send },
+      h('div', { className: 'pair' }, field('Sinal', number(d.deposit, (v) => { d.deposit = v; fill(); }, { step: 0.01 })), field('Válido até', h('input', { type: 'date', value: d.until, onchange: (e) => { d.until = e.target.value; fill(); } }))),
+      r.conversation && photo && field('Imagem do mockup', file, 'Vai junto com o texto e fica no pedido para a produção seguir.'), seen, field('Mensagem', body),
+      r.conversation ? h('button', { className: 'pri' }, 'Enviar na conversa') : h('button', { type: 'button', onclick: copy }, 'Copiar texto')));
+  return box(h('div', { className: 'line' }, h('h2', {}, q ? 'Resposta do cliente' : 'Envio ao cliente'), h('span', { className: tone }, label)),
+    q?.until && daysTo(q.until) < 0 && h('p', { className: 'warn' }, `A validade terminou em ${day(q.until)}.`),
+    ...(q ? [answer, form] : [form, answer]));
 }
 
 // Lista de insumos com quantidade: serve à composição, às opções e ao que se acrescenta em um pedido.
@@ -105,7 +155,7 @@ function partsEditor(list, items, label, changed) {
 
 const groupsOf = (item) => [...new Set(item.options.map((o) => o.grp))];
 export async function orderForm() {
-  const from = current, screen = view, editing = screen === 'editorder';
+  const from = current, screen = view, editing = screen === 'editorder', quote = screen === 'newquote';
   const [items, old, conv, rule] = await Promise.all([api('/itens'), editing ? api(`/pedidos/${from}`) : null, !editing && from ? api(`/conversas/${from}`) : null, getRule()]);
   if (view !== screen || current !== from) return;
   const byId = new Map(items.map((i) => [i.id, i])), sells = items.filter((i) => i.sells);
@@ -174,11 +224,11 @@ export async function orderForm() {
     const body = { ...d, extras: d.extras, lines: d.lines.map((l) => ({ ...(l.item && { item: l.item }), description: l.description, qty: l.qty, price: l.price ?? 0, minutes: l.minutes,
       options: Object.values(l.pick).filter((v) => v && v !== 'custom'), custom: Object.entries(l.pick).filter(([, v]) => v === 'custom').map(([grp]) => ({ grp, ...l.custom[grp] })) })) };
     if (editing) await api(`/pedidos/${from}`, body);
-    const id = editing ? from : (await api('/pedidos', { ...body, ...(conv && { lead: conv.conversation.lead_id }) })).id;
-    toast(editing ? 'Pedido alterado' : 'Pedido criado');
+    const id = editing ? from : (await api('/pedidos', { ...body, quote, ...(conv && { lead: conv.conversation.lead_id }) })).id;
+    toast(editing ? 'Alterações salvas' : quote ? 'Orçamento criado' : 'Pedido criado');
     location.replace(`#order/${id}`);
   });
-  frame(editing ? `Alterar pedido nº ${old.order.number}` : 'Novo pedido', h('main', { className: 'page' }, h('form', { onsubmit: save },
+  frame(editing ? `Alterar ${old.order.stage === 'orcamento' ? 'orçamento' : 'pedido'} nº ${old.order.number}` : quote ? 'Novo orçamento' : 'Novo pedido', h('main', { className: 'page' }, h('form', { onsubmit: save },
     box(field('Cliente', text(d.customer, (v) => { d.customer = v; }, { required: true, maxLength: 120 })),
       h('div', { className: 'pair' }, field('Enviar até', date('shipBy')), field('Data da festa ou de uso', date('eventOn')))),
     linesEl,
@@ -186,7 +236,7 @@ export async function orderForm() {
       h('details', { open: d.extras.length > 0 }, h('summary', {}, 'Usar mais algum insumo neste pedido'), partsEditor(d.extras, items, 'Acrescentar insumo', () => sum()))),
     box(h('div', { className: 'pair' }, field('Frete', number(d.freight, (v) => { d.freight = v; sum(); }, { step: 0.01 })), field('Desconto', number(d.discount, (v) => { d.discount = v; sum(); }, { step: 0.01 }))),
       h('div', { className: 'line' }, 'Total', total)), pays,
-    h('button', { className: 'pri' }, editing ? 'Salvar alterações' : 'Criar pedido'))), { back: editing ? `order/${from}` : from ? `open/${from}` : 'kanban' });
+    h('button', { className: 'pri' }, editing ? 'Salvar alterações' : quote ? 'Criar orçamento' : 'Criar pedido'))), { back: editing ? `order/${from}` : from ? `open/${from}` : 'kanban' });
 }
 
 /* ---------- Estoque ---------- */

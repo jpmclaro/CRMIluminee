@@ -1,4 +1,4 @@
-import { buyingForm, canMove, companyBox, itemView, moveOrder, orderCard, orderForm, orderView, pricesView, shoppingView, stockView } from './negocio.js';
+import { brl, buyingForm, canMove, companyBox, itemView, moveOrder, orderCard, orderForm, orderView, pricesView, quoteLine, shoppingView, stockView } from './negocio.js';
 import { moneyView } from './financeiro.js';
 
 const root = document.getElementById('app');
@@ -58,7 +58,7 @@ const can = (p) => !!me?.permissions.includes(p);
 // Cada tela e a permissão que ela pede. Quem manda é o servidor: aqui só se esconde o que não abre.
 const VIEWS = { inbox: ['Conversas', 'conversas'], kanban: ['Kanban', 'pedidos'], shopping: ['Compras', 'estoque'], stock: ['Estoque', 'estoque'], prices: ['Preços', 'empresa'], money: ['Financeiro', 'financeiro'], clients: ['Clientes', 'conversas'], agent: ['Assistente', 'assistente'], channels: ['Canais', 'canais'], team: ['Equipe', 'equipe'] };
 // Telas abertas a partir de outra: [de onde, permissão, desenho].
-const INNER = { open: ['inbox', 'conversas'], order: ['kanban', 'pedidos', orderView], neworder: ['kanban', 'pedidos-editar', orderForm], editorder: ['kanban', 'pedidos-editar', orderForm], item: ['stock', 'estoque', itemView], buying: ['shopping', 'estoque', buyingForm] };
+const INNER = { open: ['inbox', 'conversas'], order: ['kanban', 'pedidos', orderView], neworder: ['kanban', 'pedidos-editar', orderForm], newquote: ['kanban', 'pedidos-editar', orderForm], editorder: ['kanban', 'pedidos-editar', orderForm], item: ['stock', 'estoque', itemView], buying: ['shopping', 'estoque', buyingForm] };
 // No celular cabem três na barra; o resto fica em Mais.
 const onPhone = () => ['inbox', 'kanban', 'agent', 'shopping', 'stock', 'money'].filter(allowed).slice(0, 3);
 const allowed = (v) => (INNER[v] ? can(INNER[v][1]) : VIEWS[v] ? can(VIEWS[v][1]) : ['account', 'more'].includes(v));
@@ -252,7 +252,8 @@ function thread(c, events, orders) {
     }) }), 'É lead (pode virar cliente)'),
     c.is_lead && attendants.length > 1 && h('label', { className: 'check' }, 'Quem atende', owner),
     until && h('p', { className: 'warn' }, `Responder até ${when(until)}`),
-    c.is_lead && h('div', { className: 'actions' }, ...(can('pedidos') ? orders : []).map((o) => h('button', { onclick: () => go('order', o.id) }, `Pedido nº ${o.number}`)),
+    c.is_lead && h('div', { className: 'actions' }, ...(can('pedidos') ? orders : []).map((o) => h('button', { onclick: () => go('order', o.id) }, `${o.quote ? 'Orçamento' : 'Pedido'} nº ${o.number}`)),
+      can('pedidos-editar') && h('button', { onclick: () => go('newquote', c.id) }, 'Criar orçamento'),
       can('pedidos-editar') && h('button', { onclick: () => go('neworder', c.id) }, 'Criar pedido')),
     events.length > 0 && h('details', {}, h('summary', {}, 'Histórico'), ...events.map((e) => h('p', { className: 'mut' }, `${e.user} ${HISTORY[e.kind]?.(e.detail) ?? e.kind}, ${when(e.created_at)}`))));
 }
@@ -328,8 +329,8 @@ const latest = (c) => (c.last_message_at ? when(c.last_message_at) : '');
 
 const BOARD = ['novo', 'em_conversa', 'orcamento', 'fechado'];
 async function kanbanView() {
-  const [found, { stages, orders, leads }] = await Promise.all([can('conversas') ? api('/conversas') : [], api('/pedidos')]);
-  const rows = people(found), key = JSON.stringify([rows, orders, stages]);
+  const [found, { stages, orders, leads, quotes }] = await Promise.all([can('conversas') ? api('/conversas') : [], api('/pedidos')]);
+  const rows = people(found), key = JSON.stringify([rows, orders, stages, quotes]);
   if (view !== 'kanban' || dragging || key === drawn) return;
   const old = document.getElementById('quadro'), left = old?.scrollLeft ?? 0;
   const column = (name, kind, id, cards) => {
@@ -338,16 +339,24 @@ async function kanbanView() {
     return col;
   };
   const refresh = async () => { drawn = ''; if (view === 'kanban') await kanbanView().catch((err) => toast(err.message)); };
+  const quotesOf = (c) => quotes.filter((q) => q.lead_id === c.lead_id);
+  const loose = quotes.filter((q) => !rows.some((c) => c.lead_id === q.lead_id && c.status === 'orcamento'));
   const leadCard = (c) => h('div', { className: 'card', onpointerdown: (e) => grab(e, {
     // Passar para a primeira etapa do pedido abre o pedido novo desse cliente.
     accept: (to) => (to.status ? to.status !== c.status : to.stage === 'sinal' && can('pedidos-editar')),
     drop: async (to) => {
-      if (to.stage) return go('neworder', c.id);
+      const q = quotesOf(c)[0];
+      if (to.stage && !q) return go('neworder', c.id);
+      if (to.stage) {
+        try { if (confirm(`${c.name} aprovou o orçamento nº ${q.number}, de ${brl(q.total)}?`)) await api(`/pedidos/${q.id}/aprovar`, {}); } catch (err) { toast(err.message); }
+        return refresh();
+      }
       try { await api(`/conversas/${c.id}/situacao`, { status: to.status }); } catch (err) { toast(err.message); }
       await refresh();
     } }) },
     h('button', { onclick: () => go('open', c.id) }, c.name), h('p', {}, c.preview ?? ''),
     h('div', { className: 'row' }, h('span', { className: 'mut' }, [KIND[c.kind], c.owner].filter(Boolean).join(' · ')), h('span', { className: 'warn' }, alertOf(c))),
+    ...(c.status === 'orcamento' ? quotesOf(c) : []).map(quoteLine),
     c.status === 'fechado' && can('pedidos-editar') && h('button', { className: 'more', onclick: () => go('neworder', c.id) }, 'Criar pedido'));
   const order = (o) => h('div', { className: 'card', onpointerdown: (e) => grab(e, {
     accept: (to) => !!to.stage && canMove(o.stage, to.stage),
@@ -356,10 +365,10 @@ async function kanbanView() {
   const lead = (s) => rows.filter((c) => c.status === s && (s !== 'fechado' || !leads.includes(c.lead_id)));
   const lane = (name, cols) => { const el = h('div', { className: 'lane' }, h('h2', {}, name), h('div', {}, ...cols)); el.style.flex = `${cols.length} 0 ${cols.length * 222}px`; return el; };
   const board = h('div', { id: 'quadro' },
-    can('conversas') && lane('Negociação', BOARD.filter((s) => s !== 'fechado' || lead(s).length).map((s) => column(s === 'fechado' ? 'Fechado, sem pedido' : STATUS[s], 'status', s, lead(s).map(leadCard)))),
+    can('conversas') && lane('Negociação', BOARD.filter((s) => s !== 'fechado' || lead(s).length).map((s) => column(s === 'fechado' ? 'Fechado, sem pedido' : STATUS[s], 'status', s, [...lead(s).map(leadCard), ...(s === 'orcamento' ? loose.map((q) => h('div', { className: 'card' }, h('button', { onclick: () => go('order', q.id) }, q.customer), quoteLine(q))) : [])]))),
     lane('Pedidos', stages.map((s) => column(s.name, 'stage', s.id, orders.filter((o) => o.column === s.id).map(order)))));
   frame('Kanban', h('main', {}, h('div', { className: 'row bar' }, h('p', { className: 'mut' }, wide.matches ? 'Arraste o cartão para mudar de etapa.' : 'Abra o cartão para mudar de etapa.'),
-    can('pedidos-editar') && h('button', { onclick: () => go('neworder') }, 'Novo pedido')), board));
+    can('pedidos-editar') && h('div', { className: 'actions' }, h('button', { onclick: () => go('newquote') }, 'Novo orçamento'), h('button', { onclick: () => go('neworder') }, 'Novo pedido'))), board));
   board.scrollLeft = left;
   drawn = key;
 }
@@ -510,7 +519,7 @@ function agentView() {
   main.scrollTop = main.scrollHeight;
 }
 
-export { api, attempt, can, current, frame, go, h, me, mediaUrl, toast, view, when };
+export { api, attempt, can, current, drafts, frame, go, h, me, mediaUrl, toast, view, when };
 
 async function start() { me = await api('/eu'); }
 wide.addEventListener('change', () => { if (me && view !== 'login') show(); });

@@ -51,6 +51,12 @@ Em Preços, a dona diz quanto quer ganhar por mês, quantas horas trabalha por s
 
 O pedido mostra a mesma conta com a embalagem, o tempo, o frete e o desconto dele. Falta de custo ou de tempo aparece como aviso. Só a dona vê essa conta. Ela fica em `public/preco.js`.
 
+## Orçamento
+
+O orçamento usa a mesma ficha do pedido, mas não reserva estoque, não entra em Compras nem no Financeiro. Ele vai pela conversa do cliente, com o mockup na mesma mensagem quando o canal é o WhatsApp. O CRM guarda o texto, o total e a imagem enviados, avisa se algo mudou depois e mostra há quantos dias o cliente não responde. "O cliente aprovou" transforma o orçamento em pedido aguardando sinal, com o mesmo número.
+
+Para voltar a uma versão sem orçamento, aprove ou descarte antes os que estiverem abertos: a versão anterior os mostra em Comprar insumos, como se fossem pedidos.
+
 ## Financeiro
 
 Mostra quanto sobrou no mês: o que foi recebido menos os gastos da empresa. O que foi para a casa aparece à parte. Conta o dia em que o dinheiro entrou ou saiu. Pagamentos de pedidos e compras pagas entram sozinhos; o resto é lançado na tela. Conta que se repete cria a do mês seguinte quando é paga. Lançamento errado é estornado, nunca apagado.
