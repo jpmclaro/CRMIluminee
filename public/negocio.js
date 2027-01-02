@@ -57,7 +57,7 @@ export async function moveOrder(id, stage) {
 
 const optionsText = (l) => l.options.map((o) => `${o.grp}: ${o.name}${o.custom ? ' (só neste pedido)' : ''}`).join(' · ');
 const DID = {
-  criou: () => 'criou o pedido', orcou: () => 'criou o orçamento', enviou: (d) => `enviou o orçamento${can('valores') ? ` de ${brl(d.valor)}` : ''}`, aprovou: (d) => `marcou que o cliente aprovou${can('valores') ? ` ${brl(d.valor)}` : ''}`, alterou: (d) => `alterou o pedido${d.para !== undefined && can('valores') ? `, de ${brl(d.de)} para ${brl(d.para)}` : ''}`,
+  criou: () => 'criou o pedido', comprador: (d) => (d.empresa ? 'marcou o cliente como empresa' : 'marcou o cliente como pessoa física'), orcou: () => 'criou o orçamento', enviou: (d) => `enviou o orçamento${can('valores') ? ` de ${brl(d.valor)}` : ''}`, aprovou: (d) => `marcou que o cliente aprovou${can('valores') ? ` ${brl(d.valor)}` : ''}`, alterou: (d) => `alterou o pedido${d.para !== undefined && can('valores') ? `, de ${brl(d.de)} para ${brl(d.para)}` : ''}`,
   moveu: (d, names) => `passou de ${names[d.de]} para ${names[d.para]}`, cancelou: () => 'cancelou o pedido',
   recebeu: (d) => (can('valores') ? `registrou ${brl(d.valor)}` : 'registrou um pagamento'), estornou: (d) => (can('valores') ? `estornou ${brl(d.valor)}` : 'estornou um pagamento'),
 };
@@ -78,6 +78,8 @@ export async function orderView() {
       !canceled && missing.length > 0 && h('p', { className: 'warn' }, `Falta no estoque: ${missing.join(', ')}`),
       h('p', {}, [o.ship_by ? `Enviar até ${day(o.ship_by)}` : 'Sem data de envio', o.event_on && `festa ou uso em ${day(o.event_on)}`].filter(Boolean).join(', ')),
       o.address && h('p', { className: 'pre' }, o.address),
+      charge || (quote && edit) ? h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: !!o.company, onchange: act((e) => api(`/pedidos/${id}/comprador`, { company: e.target.checked })) }), 'O cliente é empresa e compra com CNPJ') : o.company && h('p', { className: 'mut' }, 'Cliente com CNPJ'),
+      charge && o.company === null && h('p', { className: 'mut' }, 'Ainda não informado se é pessoa física ou empresa. ', h('button', { className: 'link', onclick: act(() => api(`/pedidos/${id}/comprador`, { company: false })) }, 'É pessoa física')),
       h('div', { className: 'actions' },
         r.conversation && h('button', { onclick: () => go('open', r.conversation) }, 'Abrir conversa'),
         edit && ['orcamento', 'sinal', 'comprar'].includes(o.stage) && h('button', { onclick: () => go('editorder', id) }, quote ? 'Alterar orçamento' : 'Alterar pedido'))),
@@ -161,7 +163,7 @@ export async function orderForm() {
   const byId = new Map(items.map((i) => [i.id, i])), sells = items.filter((i) => i.sells);
   // pick: opção escolhida em cada grupo. custom: a que vale só para este pedido.
   const lineFor = (item) => ({ item: item?.id ?? '', description: '', qty: 1, pick: Object.fromEntries((item ? groupsOf(item) : []).map((g) => [g, item.options.find((o) => o.grp === g && o.standard)?.id ?? ''])), custom: {}, price: item?.price ?? undefined, minutes: item?.minutes ?? undefined });
-  const d = { customer: '', eventOn: '', shipBy: '', address: '', notes: '', freight: undefined, discount: undefined, lines: [lineFor(null)], extras: [] };
+  const d = { customer: '', eventOn: '', shipBy: '', address: '', notes: '', company: false, freight: undefined, discount: undefined, lines: [lineFor(null)], extras: [] };
   if (old) {
     const o = old.order;
     Object.assign(d, { customer: o.customer, eventOn: o.event_on ?? '', shipBy: o.ship_by ?? '', address: o.address, notes: o.notes, freight: o.freight || undefined, discount: o.discount || undefined,
@@ -221,7 +223,8 @@ export async function orderForm() {
   const date = (key) => h('input', { type: 'date', value: d[key], onchange: (e) => { d[key] = e.target.value; } });
   const area = (key, props) => h('textarea', { rows: 3, value: d[key], ...props, oninput: (e) => { d[key] = e.target.value; } });
   const save = attempt(async () => {
-    const body = { ...d, extras: d.extras, lines: d.lines.map((l) => ({ ...(l.item && { item: l.item }), description: l.description, qty: l.qty, price: l.price ?? 0, minutes: l.minutes,
+    const { company, ...rest } = d;
+    const body = { ...rest, ...(!editing && { company }), lines: d.lines.map((l) => ({ ...(l.item && { item: l.item }), description: l.description, qty: l.qty, price: l.price ?? 0, minutes: l.minutes,
       options: Object.values(l.pick).filter((v) => v && v !== 'custom'), custom: Object.entries(l.pick).filter(([, v]) => v === 'custom').map(([grp]) => ({ grp, ...l.custom[grp] })) })) };
     if (editing) await api(`/pedidos/${from}`, body);
     const id = editing ? from : (await api('/pedidos', { ...body, quote, ...(conv && { lead: conv.conversation.lead_id }) })).id;
@@ -230,6 +233,7 @@ export async function orderForm() {
   });
   frame(editing ? `Alterar ${old.order.stage === 'orcamento' ? 'orçamento' : 'pedido'} nº ${old.order.number}` : quote ? 'Novo orçamento' : 'Novo pedido', h('main', { className: 'page' }, h('form', { onsubmit: save },
     box(field('Cliente', text(d.customer, (v) => { d.customer = v; }, { required: true, maxLength: 120 })),
+      !editing && h('label', { className: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { d.company = e.target.checked; } }), 'O cliente é empresa e compra com CNPJ'),
       h('div', { className: 'pair' }, field('Enviar até', date('shipBy')), field('Data da festa ou de uso', date('eventOn')))),
     linesEl,
     box(field('Personalização e observações', area('notes', { maxLength: 2000, placeholder: 'Nome, tema, cores, aroma' })), field('Endereço de entrega', area('address', { maxLength: 500, rows: 2 })),
@@ -458,13 +462,28 @@ export async function buyingForm() {
 
 /* ---------- Empresa ---------- */
 
+export const REGIME = { cpf: 'Pessoa física, sem CNPJ', mei: 'MEI', simples: 'Simples Nacional', outro: 'Outro regime' };
+function taxBox(tax) {
+  const year = Number(today().slice(0, 4));
+  const d = { regime: tax?.regime ?? '', opened: tax?.opened ?? '', outside: tax?.year === year ? tax.outside : 0 };
+  const form = h('form', { className: 'quote', onsubmit: attempt(async () => {
+    await api('/empresa/faturamento', { regime: d.regime, ...(d.opened && { opened: d.opened }), outside: d.outside ?? 0, year }); toast('Faturamento salvo');
+  }) });
+  const draw = () => form.replaceChildren(
+    field('A empresa é', select(d.regime, [...(d.regime ? [] : [['', 'Escolha']]), ...Object.entries(REGIME)], (v) => { d.regime = v; draw(); }, { required: true }), 'Define o limite de vendas do ano, mostrado no Financeiro. Na dúvida, pergunte ao contador.'),
+    ...(['mei', 'simples'].includes(d.regime) ? [field('Mês de abertura do CNPJ (opcional)', h('input', { type: 'month', value: d.opened, max: today().slice(0, 7), onchange: (e) => { d.opened = e.target.value; } }), 'No ano em que abre, o limite é proporcional aos meses.')] : []),
+    field(`Vendas de ${year} que não estão em pedidos`, number(d.outside || undefined, (v) => { d.outside = v; }, { step: 0.01 }), 'Feira, loja ou o que vendeu antes de usar o CRM. Atualize quando mudar.'),
+    h('button', {}, 'Salvar'));
+  draw();
+  return box(h('h2', {}, 'Faturamento'), form);
+}
 export function companyBox() {
   const el = h('div', {});
   api('/empresa').then((s) => {
     const save = attempt(async () => { await api('/empresa', { mode: s.mode, deposit: s.deposit }); toast('Configuração salva'); });
     el.replaceChildren(box(h('h2', {}, 'Como a empresa trabalha'),
       field('Tipo', select(s.mode, [['producao', 'Produz, e pode revender também'], ['revenda', 'Só revende']], (v) => { s.mode = v; save(); }), 'Muda as etapas do pedido no Kanban.'),
-      h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: s.deposit, onchange: (e) => { s.deposit = e.target.checked; save(); } }), 'O pedido só anda depois do primeiro pagamento')));
+      h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: s.deposit, onchange: (e) => { s.deposit = e.target.checked; save(); } }), 'O pedido só anda depois do primeiro pagamento')), taxBox(s.tax));
   }).catch((e) => toast(e.message));
   return el;
 }

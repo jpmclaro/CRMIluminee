@@ -65,6 +65,8 @@ Para voltar a uma versão sem orçamento, aprove ou descarte antes os que estive
 
 Mostra quanto sobrou no mês: o que foi recebido menos os gastos da empresa. O que foi para a casa aparece à parte. Conta o dia em que o dinheiro entrou ou saiu. Pagamentos de pedidos e compras pagas entram sozinhos; o resto é lançado na tela. Conta que se repete cria a do mês seguinte quando é paga. Lançamento errado é estornado, nunca apagado.
 
+Vendas do mês somam o total dos pedidos enviados no mês, com frete, separado entre pessoa física e empresa. É uma estimativa: sem nota fiscal no CRM, o envio faz o papel da data da nota. Em Conta, a dona diz se é pessoa física, MEI, Simples ou outro regime, o mês de abertura e o que vendeu fora dos pedidos, e o Financeiro mostra quanto falta para o limite do ano. O Simples conta a venda desde janeiro de 2027. Para MEI e pessoa física não achamos regra clara, e a conta usa o maior valor entre vendido e recebido. Os limites ficam em `src/revenue.js`.
+
 ## Senhas
 
 Cada pessoa troca a própria senha em Conta. Quem esqueceu: `docker compose run --rm app npm run redefinir-senha -- email@exemplo.com`

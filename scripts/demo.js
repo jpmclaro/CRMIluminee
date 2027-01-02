@@ -40,7 +40,8 @@ const spray = await item('Home spray lavanda', 'un', 'estoque', { price: 22, min
 await stock.buy(user, { supplier: 'Casa das Essências', freight: 25, received: true, lines: [{ item: wax, qty: 5000, amount: 140 }, { item: scent, qty: 300, amount: 90 }, { item: base, qty: 2000, amount: 60 }] });
 await stock.buy(user, { supplier: 'Embalagens do Centro', received: true, lines: [{ item: glass, qty: 24, amount: 96 }, { item: tin, qty: 10, amount: 55 }, { item: box, qty: 30, amount: 45 }, { item: bottle, qty: 12, amount: 42 }, { item: holder, qty: 8, amount: 120 }] });
 await stock.produce(user, spray, 6);
-const day = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+// No dia de Brasília: à noite, o dia em UTC já é o seguinte, e o Financeiro recusa data futura.
+const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
 const pick = (await stock.list(user)).find((i) => i.id === candle).options;
 const option = (...names) => pick.filter((o) => names.includes(o.name)).map((o) => o.id);
 const sell = async (customer, ship, lines, more, pay, ...stages) => {
@@ -56,5 +57,9 @@ await put('saida', 'Internet', 99.9, 0, true, true);
 await put('saida', 'MEI', 81, 12, false, true);
 await put('retirada', 'Supermercado', 180, 0);
 await sell('Helena Costa', 20, [{ item: holder, qty: 6, price: 35 }], {}, 0);
+// Vendas já enviadas, para a tela de faturamento.
+await sell('Ivo Martins', -3, [{ item: spray, qty: 1, price: 55 }], { company: false }, 55, 'comprar', 'produzir', 'pronto', 'enviado');
+await sell('Buffet Jardim', -2, [{ item: holder, qty: 1, price: 480, description: 'Kit de centros de mesa' }], { company: true }, 240, 'comprar', 'produzir', 'pronto', 'enviado');
+await orders.setTax(user, { regime: 'mei', outside: 1500, year: Number(day(0).slice(0, 4)) });
 await db.close();
 console.log('Entre com demo@exemplo.test e a senha de DEMO_SENHA');

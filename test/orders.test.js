@@ -7,6 +7,7 @@ import { createTenant } from '../src/auth.js';
 import { createInbox } from '../src/inbox.js';
 import { createAgent } from '../src/agent.js';
 import { createServer } from '../src/server.js';
+import { yearly } from '../src/revenue.js';
 
 const base = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5432/postgres';
 const name = `crm_pedidos_${process.pid}`;
@@ -352,4 +353,51 @@ test('orçamento: não conta como pedido até o cliente aprovar o que recebeu', 
   await refused(/não tem uma conversa/, 'dona', 'POST', `/pedidos/${gone}/orcamento`, { text: 'oi' });
   await ok('dona', 'POST', `/pedidos/${gone}/cancelar`, { giveBack: false });
   assert.equal(await inQuotes(gone), undefined);
+});
+
+test('faturamento: conta o pedido no envio, separa empresa e respeita o limite de cada tipo', async () => {
+  const at = async (q = '') => ok('fabi', 'GET', `/financeiro${q}`);
+  const first = await at(), year = Number(first.month.slice(0, 4));
+  assert.deepEqual([first.year.regime, first.year.limit], [null, null]);
+  const make = async (price, d) => { const id = await order([{ description: 'Kit', qty: 1, price }], d); await ok('dona', 'POST', `/pedidos/${id}/pagamentos`, { amount: 10 }); return id; };
+  const person = await make(100, { company: false, freight: 15 }), firm = await make(300, { company: true }), old = await make(50);
+  const waiting = await at();
+  assert.deepEqual([waiting.sales.total, waiting.sales.ahead], [first.sales.total, first.sales.ahead + 30], 'sinal não é venda');
+  for (const id of [person, firm, old]) await stage(id, 'enviado');
+  const r = await at();
+  const diff = (k) => Math.round((r.sales[k] - first.sales[k]) * 100) / 100;
+  assert.deepEqual(['total', 'person', 'company', 'unknown', 'ahead'].map(diff), [465, 115, 300, 50, 0]);
+  assert.equal(r.received, first.received + 30);
+  // O financeiro corrige quem comprou, mesmo depois do envio. A produção, não.
+  await ok('fabi', 'POST', `/pedidos/${old}/comprador`, { company: true });
+  assert.equal((await at()).sales.company, first.sales.company + 350);
+  assert.equal((await call('rafa', 'POST', `/pedidos/${old}/comprador`, { company: true })).statusCode, 403);
+  await refused(/não encontrado/i, 'outra', 'POST', `/pedidos/${old}/comprador`, { company: true });
+  // À meia-noite e meia UTC do dia 1º ainda é o mês anterior em Brasília.
+  await db.tenant(a.tenantId, (c) => c.query("update orders set sent_at = '2026-03-01T00:30:00Z' where id = $1", [old]));
+  assert.deepEqual([(await at('?month=2026-02')).sales.company, (await at('?month=2026-03')).sales.company], [50, 0]);
+  await ok('dona', 'POST', `/pedidos/${firm}/cancelar`, { giveBack: false });
+  assert.equal((await at()).sales.company, first.sales.company);
+
+  for (const who of ['fabi', 'julia']) assert.equal((await call(who, 'POST', '/empresa/faturamento', { regime: 'mei', outside: 0, year })).statusCode, 403);
+  await ok('dona', 'POST', '/empresa/faturamento', { regime: 'mei', outside: 1000, year });
+  const y = (await at()).year;
+  assert.equal(y.counted, Math.round((Math.max(y.sold, y.received) + 1000) * 100) / 100);
+  assert.equal((await at(`?month=${year - 1}-05`)).year.outside, 0, 'o valor informado vale só para o ano dele');
+  assert.equal((await ok('dona', 'GET', '/empresa')).pricing.fee !== undefined, true, 'não apaga as outras configurações');
+  assert.equal((await ok('outra', 'GET', '/financeiro')).year.regime, null);
+});
+
+test('limites do ano por tipo de empresa', () => {
+  const of = (tax, year, sold, received = 0) => yearly({ outside: 0, year, ...tax }, year, { sold, received });
+  assert.deepEqual([2026, 2027, 2028].map((y) => of({ regime: 'mei' }, y, 0).limit), [81_000, 110_000, 140_000]);
+  assert.deepEqual([2026, 2027, 2028].map((y) => of({ regime: 'cpf' }, y, 0).limit), [null, 55_000, 70_000]);
+  assert.deepEqual([54_999.99, 55_000].map((n) => of({ regime: 'cpf' }, 2027, n).level), ['perto', 'passou']);
+  assert.deepEqual([87_999, 88_000, 110_000, 110_000.01].map((n) => of({ regime: 'mei' }, 2027, n).level), ['dentro', 'perto', 'perto', 'passou']);
+  assert.equal(of({ regime: 'mei', opened: '2027-10' }, 2027, 0).limit, 27_500);
+  assert.equal(of({ regime: 'mei', opened: '2027-10' }, 2028, 0).limit, 140_000);
+  // No Simples, o recebido a mais não conta. No MEI, sem regra clara, vale o maior.
+  assert.equal(of({ regime: 'simples' }, 2027, 100, 900).counted, 100);
+  assert.equal(of({ regime: 'mei' }, 2027, 100, 900).counted, 900);
+  assert.equal(of({ regime: 'outro' }, 2027, 100).limit, null);
 });
